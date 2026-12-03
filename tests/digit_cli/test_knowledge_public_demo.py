@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from digit_cli import __version__
 
 def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
     build = os.environ.get("DIGIT_TEST_BROWSER_BUILD")
@@ -29,6 +30,8 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(url)
             p.expect(page.get_by_text("Демо · данные в браузере")).to_be_visible()
+            p.expect(page.locator("#digit-version")).to_have_text(f"v{__version__}")
+            assert page.locator(".top .brand-logo").evaluate("img => img.complete && img.naturalWidth > 0")
             p.expect(page.get_by_role("button", name="MCP", exact=True)).to_have_count(0)
             p.expect(page.get_by_role("button", name="Микрофон", exact=True)).to_have_count(0)
 
@@ -40,8 +43,16 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
                 return result
 
             hello = say("Привет, как дела?")
+            p.expect(hello).to_contain_text("Я на связи. Что разберём?")
             hello.get_by_text("Языковой разбор · Flang").click()
             p.expect(hello).to_contain_text("привет → привет")
+            p.expect(say("привет")).to_contain_text("Чем помочь?")
+            p.expect(say("как дела")).to_contain_text("Я на связи.")
+            for prompt in ("кто такой тем лит", "кто такой тим лит", "кто такой тим ли да"):
+                hit = say(prompt)
+                p.expect(hit).to_contain_text("Тимлид — лидер инженерной команды")
+                p.expect(hit.get_by_role("link", name="Источник: курс об инженерном лидерстве")).to_be_visible()
+            p.expect(say("руководитель кто такой руководитель")).to_contain_text("Руководитель организует работу")
             p.expect(say("Запомни: сталь — сплав железа")).to_contain_text("Сохранил")
             ambiguity = say("Стали холоднее")
             ambiguity.get_by_text("Языковой разбор · Flang").click()
@@ -73,6 +84,13 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             page.get_by_role("button", name="Весь граф").click()
             page.get_by_role("button", name="Раскрыть всё").click()
             p.expect(page.locator("#graph-feedback")).to_contain_text("Развёрнуто 1906 записей")
+            page.get_by_role("button", name="Свернуть всё").click()
+            page.get_by_role("button", name="К рабочему виду").click()
+            page.set_viewport_size({"width": 980, "height": 600})
+            compose = page.get_by_role("button", name="Отправить", exact=True).bounding_box()
+            version = page.locator("#digit-version").bounding_box()
+            assert compose and version and compose["y"] + compose["height"] <= 600
+            assert version["y"] + version["height"] <= 600
 
             another = browser.new_page()
             another.goto(url)

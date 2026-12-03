@@ -724,7 +724,11 @@ function drawDialogue() {
   for (const turn of turns) {
     const item = element("article", "", "turn");
     const reply = element("div", "", "digit-reply");
-    reply.append(element("span", "◇ Digit"), element("p", turn.reply));
+    const brand = element("span", "", "reply-brand");
+    const logo = document.createElement("img");
+    logo.src = "./digitable-logo.png"; logo.alt = ""; logo.width = logo.height = 15;
+    brand.append(logo, document.createTextNode("Digit"));
+    reply.append(brand, element("p", turn.reply));
     const drawing = renderDrawing(turn.drawing);
     if (drawing) reply.append(drawing);
     if (turn.understood?.length) {
@@ -949,7 +953,7 @@ reportAction($("dialogue-form"), async (fields, status) => {
 });
 window.digitLiveVoice?.connect(async (text) => {
   const turn = await api("dialogue", { text, voice: true });
-  if (turn.status !== "confirm-voice") await load();
+  if (!["confirm-voice", "voice-fragment"].includes(turn.status)) await load();
   return turn;
 });
 

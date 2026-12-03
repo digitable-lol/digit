@@ -68,6 +68,20 @@ def test_vosk_streams_partials_and_new_speech_cancels_the_previous_answer():
                 """)
                 assert confirmation["status"] == "confirm-voice"
                 assert not page.evaluate("() => digitBrowser.request('/graph').then(graph => graph.notes)")
+                fragments = page.evaluate("""
+                  () => Promise.all(['на', 'пышной', 'пока не', 'ждал на'].map(text =>
+                    window.digitBrowser.request('/dialogue', { text, voice: true })))
+                """)
+                assert [reply["status"] for reply in fragments] == ["voice-fragment"] * 4
+                assert page.evaluate("() => digitBrowser.request('/graph').then(g => g.dialogue.length)") == 2
+                page.get_by_role("button", name="Начать голосовой разговор").click()
+                pw.expect(page.locator("#live-voice-status")).to_contain_text("Слушаю", timeout=3500)
+                page.get_by_role("button", name="Остановить голосовой разговор").click()
+                page.reload()
+                page.get_by_role("button", name="Начать голосовой разговор").click()
+                pw.expect(page.locator("#live-voice-status")).to_contain_text("Слушаю", timeout=8000)
+                page.get_by_role("button", name="Остановить голосовой разговор").click()
+                assert sum(url.endswith("/voice/vosk-ru.tar.gz") for _, url in urls) == 1
                 assert not errors, errors
                 unexpected = [(method, url[:160]) for method, url in urls
                               if method != "GET" or not url.startswith((origin, f"blob:{origin}"))]

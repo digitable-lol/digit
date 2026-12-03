@@ -9,6 +9,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from digit_cli import __version__
 from digit_cli.knowledge_canvas import _WEB
 from digit_cli.knowledge_catalog import Catalog
 from digit_cli.knowledge_corpus import _CORPUS, corpus_status
@@ -96,7 +97,8 @@ def build_browser(
     if target.exists() and any(target.iterdir()):
         raise ValueError("Выбери пустой каталог сборки.")
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("canvas.js", "canvas.css", "browser-engine.js", "corpus-worker.js", "course-provenance.flang", "utterance-evidence.js"):
+    for name in ("canvas.js", "canvas.css", "browser-engine.js", "corpus-worker.js", "course-provenance.flang",
+                 "utterance-evidence.js", "dialogue-local.js", "digitable-logo.png"):
         shutil.copyfile(_WEB / name, target / name)
     shutil.copyfile(flang, target / "flang-reader.js")
     shutil.copyfile(utterance, target / "flang-utterance.js")
@@ -108,11 +110,11 @@ def build_browser(
         shutil.copyfile(morphology / "dicts" / name, target / "morphology/dicts" / name)
     shutil.copyfile(_WEB / "morphology-notice.txt", target / "morphology/NOTICE.txt")
     markup = (_WEB / "index.html").read_text(encoding="utf-8")
-    markup = markup.replace('data-mode="file"', 'data-mode="browser"').replace(
+    markup = markup.replace('__DIGIT_VERSION__', f"v{__version__}").replace('data-mode="file"', 'data-mode="browser"').replace(
         '  <meta name="digit-canvas-token" content="__CANVAS_TOKEN__">',
         '  <meta name="referrer" content="no-referrer">\n'
         '  <meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; '
-        'style-src \'self\'; connect-src \'self\'; worker-src \'self\'; base-uri \'none\'; form-action \'none\'; '
+        'style-src \'self\'; img-src \'self\'; connect-src \'self\'; worker-src \'self\'; base-uri \'none\'; form-action \'none\'; '
         'object-src \'none\'">',
     ).replace('<script src="./canvas.js" defer></script>',
               '<script src="./morphology/az.js" defer></script>\n'
@@ -135,9 +137,9 @@ def build_browser(
         '<button id="mcp-tab"', '<button id="mcp-tab" hidden').replace(
         'Поздоровайся, передай ссылку или вызови сохранённый навык.',
         'Введи русскую фразу и открой её языковой разбор. Можно сохранять понятия и искать по Courses. ОС и MCP — только локально.',
-    ).replace('</header>\n  <main class="workspace">',
+    ).replace('<!-- browser-links -->',
               '<a class="local" href="./morphology/NOTICE.txt">Источники словаря</a>\n'
-              '    <a class="local" href="../">О Digit</a>\n  </header>\n  <main class="workspace">', 1)
+              '    <a class="local" href="../">О Digit</a>', 1)
     (target / "index.html").write_text(markup, encoding="utf-8")
     entries = catalog.graph_records()["entries"]
     cards = {}

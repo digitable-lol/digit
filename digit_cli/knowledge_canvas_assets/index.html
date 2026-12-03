@@ -5,20 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="digit-canvas-token" content="__CANVAS_TOKEN__">
   <title>Граф Digit</title>
+  <link rel="icon" type="image/png" href="./digitable-logo.png">
   <link rel="stylesheet" href="./canvas.css">
   <script src="./canvas.js" defer></script>
 </head>
 <body data-mode="file">
   <main class="file-start">
-    <span class="mark" aria-hidden="true">◇</span>
+    <img class="brand-logo" src="./digitable-logo.png" alt="Digitable" width="36" height="36">
     <h1>Граф знаний Digit</h1>
     <p>Это файл интерфейса. Рабочее полотно открывается на локальном сервере Digit.</p>
     <a class="primary" href="http://127.0.0.1:8767/">Открыть полотно</a>
   </main>
   <div id="app" hidden>
   <header class="top">
-    <div class="brand"><span class="brand-glyph" aria-hidden="true">◇</span><strong>Digit</strong><span>Рабочее пространство</span></div>
-    <span class="local"><i></i> Локальный режим</span>
+    <div class="brand"><img class="brand-logo" src="./digitable-logo.png" alt="Digitable" width="36" height="36"><strong>Digit</strong><span>Рабочее пространство</span></div>
+    <div class="top-meta"><span class="local"><i></i> Локальный режим</span><!-- browser-links --></div>
   </header>
   <main class="workspace">
     <aside class="inputs" aria-label="Ввод для Digit">
@@ -32,11 +33,12 @@
       <section id="dialogue-panel" aria-label="Диалог">
         <div id="dialogue-history" role="log" aria-live="polite"></div>
         <div id="dialogue-empty">
-          <div class="assistant-symbol" aria-hidden="true">◇</div>
+          <img class="assistant-symbol" src="./digitable-logo.png" alt="" width="30" height="30">
           <h3>Напиши Digit</h3>
           <p>Поздоровайся, передай ссылку или вызови сохранённый навык.</p>
           <button type="button" id="greeting-example">Привет, как дела?</button>
         </div>
+        <div class="dialogue-dock">
         <form id="dialogue-form">
           <label for="message">Сообщение</label>
           <textarea id="message" name="text" rows="2" maxlength="1200" placeholder="Например: Верно ли, что Земля — планета?" required></textarea>
@@ -58,6 +60,7 @@
           <p id="live-voice-status" class="feedback" role="status">Микрофон выключен. Голос обрабатывается в браузере.</p>
           <p id="live-captions" class="muted" aria-label="Живые субтитры"></p>
         </section>
+        </div>
       </section>
       <form id="text-form" hidden>
         <label for="source">Источник</label>
@@ -88,6 +91,7 @@
         <p class="muted">Streamable HTTP. Digit прочитает список инструментов и их схемы.</p>
         <p class="feedback" aria-live="polite"></p>
       </form>
+      <footer class="sidebar-footer" aria-label="Версия Digit"><span>Digit</span> <span id="digit-version">__DIGIT_VERSION__</span></footer>
     </aside>
     <section class="canvas" aria-label="Полотно графа">
       <header class="canvas-head">

@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from digit_cli import __version__
 from digit_cli.knowledge_graph import SELF_NAME_TERM, KnowledgeGraph, _flang_read, _key, _tool_info, person_name
 from digit_cli.knowledge_catalog import Catalog, GROUPS
 from digit_cli.knowledge_corpus import corpus_status, document_sections, retrieve, section_page
@@ -649,6 +650,7 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
         "/canvas.css": ("canvas.css", "text/css"),
         "/canvas.js": ("canvas.js", "text/javascript"),
         "/course-provenance.flang": ("course-provenance.flang", "text/plain"),
+        "/digitable-logo.png": ("digitable-logo.png", "image/png"),
     }
     if canvas.voice:
         assets["/voice.js"] = ("voice.js", "text/javascript")
@@ -660,7 +662,7 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
 
         def _send(self, status, content_type, data):
             self.send_response(status)
-            charset = "" if content_type.startswith("audio/") else "; charset=utf-8"
+            charset = "; charset=utf-8" if content_type.startswith("text/") or content_type == "application/json" else ""
             self.send_header("Content-Type", content_type + charset)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -668,7 +670,7 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
                 "base-uri 'none'; frame-ancestors 'none'; form-action 'self'" +
                 ("; media-src blob:" if canvas.voice else ""),
             )
@@ -698,6 +700,7 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
                 filename, kind = assets[self.path]
                 data = (_WEB / filename).read_bytes()
                 if filename == "index.html":
+                    data = data.replace(b"__DIGIT_VERSION__", f"v{__version__}".encode())
                     data = data.replace(b"__CANVAS_TOKEN__", token.encode()).replace(
                         b'<body data-mode="file">', b'<body data-mode="server">'
                     )

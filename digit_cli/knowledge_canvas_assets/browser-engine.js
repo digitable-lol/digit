@@ -15,6 +15,7 @@
   const origin = "https://courses.digitable.life";
   const nameTerm = "Моё имя";
   const sourceDefault = "Добавлено из диалога";
+  const localDialogue = () => import("./dialogue-local.js");
   const unknown = { status: "clarify", reply: "Не нашёл ответ. Попробуй «Найди в курсах …» или «Какие навыки есть?»." };
   const db = new Promise((resolve, reject) => {
     const request = indexedDB.open("digitable-digit-demo", 1);
@@ -102,6 +103,8 @@
       topic: own.definition, options: [noteOption(own)] };
     const found = memory.find((note) => note.term && key(note.term) === subject);
     if (found) return { status: "definition", reply: found.body, topic: found.term, options: [noteOption(found)], understood: ["Вопрос о понятии"] };
+    const domain = (await localDialogue()).domainDefinition(subject);
+    if (domain && (explicit || domain.topic === subject)) return domain;
     const card = matchTopic(d, subject);
     if (card) return { status: "definition", reply: `Из курса «${card.title}»: ${card.description}`,
       understood: ["Описание из Digitable Courses"], source: { label: "Источник: Digitable Courses", url: card.url }, options: [option(card)] };
@@ -170,17 +173,20 @@
       })), definitions.map((note) => ({
         title: note.term, node: `definition:${note.id}`, source: note.source,
       })));
+      const { socialTurn, unfinishedVoice } = await localDialogue();
+      const social = result.status === "clarify" && socialTurn(text, grounding);
+      if (social) return { ...social, grounding };
+      if (voice && result.status === "clarify" && unfinishedVoice(text, grounding)) {
+        return { status: "voice-fragment", grounding };
+      }
       const targets = new Set(grounding?.tokens.flatMap((token) =>
         token.readings.flatMap((reading) => reading.targets.map((target) => target.node))));
       const personal = new Map(definitions.map((note) => ["definition:" + note.id, note]));
-      const candidates = [
-        ...[...targets].filter((node) => personal.has(node)).map((node) => ({
-          label: personal.get(node).term + " · " + personal.get(node).source, node,
-        })),
-        ...[...targets].filter((node) => Object.hasOwn(d.cards, node)).map((node) => option(d.cards[node])),
-      ].slice(0, 5);
+      const candidates = [...targets].filter((node) => personal.has(node)).slice(0, 5).map((node) => ({
+        label: personal.get(node).term + " · " + personal.get(node).source, node,
+      }));
       return { ...result, grounding, ...(result.status === "clarify" && candidates.length ? {
-        reply: "Не определил, что сделать. Вот связанные узлы графа — это не готовый ответ.",
+        reply: "Не понял вопрос целиком. Нашёл только эти связанные заметки:",
         options: candidates,
       } : {}) };
     } catch (error) {
@@ -224,6 +230,8 @@
       [/^(?:найди|поищи) в (?:курсах|материалах)[ :]+(.+)$/u, async ([, query]) => (await evidence(query)) || unknown],
       [/^(?:верно|правда|следует) ли\s*,\s*что (.+)$/u, ([, statement]) => infer(statement)],
       [/^(?:что такое|кто такой|кто такая|что за) (.+)$/u, ([, subject]) => findSubject(d, subject, true)],
+      [/^(.+?) (?:что такое|кто такой|кто такая) (.+)$/u, ([, first, subject]) =>
+        first === subject ? findSubject(d, subject, true) : null],
       [/^(.+?)(?:\s*[-–—]\s*|\s+)(?:это|что это)$/u, ([, subject]) => findSubject(d, subject, true)],
       [/^(?:какие навыки есть|какие навыки|что ты умеешь)$/u, () => ({ status: "catalog", reply: "Навыки и утилиты лежат в каталоге.",
         options: d.groups.map(({ title, node }) => ({ label: title, node })) })],
@@ -287,7 +295,7 @@
         const text = body.text.trim();
         if (!text || text.length > 1200) throw new Error("Пустое или слишком длинное сообщение.");
         const result = { text, ...await answer(text, d, body.voice === true) };
-        if (result.status === "confirm-voice") return result;
+        if (result.status === "confirm-voice" || result.status === "voice-fragment") return result;
         result.id = await store("dialogue", (items) => items.add(result), "readwrite");
         return result;
       }

@@ -7,9 +7,9 @@
   const status = $("live-voice-status");
   const captions = $("live-captions");
   const speech = window.speechSynthesis;
-  const rate = 16000, maxFrames = 150, silenceFrames = 8; // 80 ms frames
+  const rate = 16000, maxFrames = 240, silenceFrames = 15; // 80 ms frames
   const url = (file) => new URL(file, document.baseURI).href;
-  let session, player, send, vendor;
+  let session, player, send, vendor, modelPromise, resident, recentSpeech;
   $("live-voice").hidden = false;
   const say = (text) => { status.textContent = text; };
 
@@ -23,8 +23,35 @@
     });
   }
 
+  function loadModel() {
+    if (resident) return Promise.resolve(resident);
+    return modelPromise ||= loadVendor().then((vosk) => new Promise((resolve, reject) => {
+      const model = new vosk.Model(url("voice/vosk-ru.tar.gz"), -1);
+      const fail = () => {
+        clearTimeout(deadline);
+        model.terminate();
+        reject(new Error("Не удалось открыть модель Vosk."));
+      };
+      const deadline = setTimeout(fail, 60000);
+      model.on("load", ({ result }) => {
+        if (!result) return fail();
+        clearTimeout(deadline);
+        resident = model;
+        resolve(model);
+      });
+      model.on("error", () => { if (!resident) fail(); });
+    })).finally(() => { modelPromise = null; });
+  }
+
+  const normalized = (text) => text.toLowerCase().replaceAll("ё", "е").match(/[а-я0-9]+/gu)?.join(" ") || "";
+
+  function rememberSpeech(utterance) {
+    recentSpeech = { text: normalized(utterance.text), expires: performance.now() + 1200 };
+  }
+
   function stopSpeaking() {
     if (!player) return;
+    rememberSpeech(player);
     player = null;
     speech.cancel();
   }
@@ -40,7 +67,13 @@
     utterance.lang = voice.lang;
     utterance.voice = voice;
     player = utterance;
-    utterance.onend = () => { if (player === utterance) { player = null; say("Слушаю. Скажи следующую фразу."); } };
+    utterance.onend = () => {
+      if (player === utterance) {
+        rememberSpeech(utterance);
+        player = null;
+        if (session && !session.turn) say("Слушаю. Скажи следующую фразу.");
+      }
+    };
     utterance.onerror = () => {
       if (player === utterance) { player = null; say("Локальная озвучка не сработала. Ответ остался в диалоге."); }
     };
@@ -55,13 +88,11 @@
     if (active) {
       clearTimeout(active.turn?.settle);
       clearTimeout(active.turn?.deadline);
-      clearTimeout(active.loading);
-      active.abortLoading?.(new Error("Загрузка отменена."));
+      active.turn?.recognizer.remove();
       active.stream?.getTracks().forEach((track) => track.stop());
       active.node?.port.close();
       active.source?.disconnect();
       active.context.close().catch(() => {});
-      active.model?.terminate();
     }
     control.textContent = "Начать голосовой разговор";
     control.setAttribute("aria-pressed", "false");
@@ -75,16 +106,31 @@
     clearTimeout(turn.deadline);
     turn.recognizer.remove();
     active.turn = null;
-    const text = turn.parts.join(" ").trim();
-    captions.textContent = text;
-    if (!text) {
-      say("Не расслышал. Попробуй ещё раз.");
+    const recognized = turn.parts.join(" ").trim();
+    const clean = normalized(recognized);
+    if (clean && turn.echo && ` ${turn.echo} `.includes(` ${clean} `)) {
+      say("Слушаю. Скажи следующую фразу.");
       return;
     }
+    if (!clean || (turn.loud < 3 && clean.length < 5)) {
+      say("Слушаю. Скажи фразу целиком.");
+      return;
+    }
+    const startsQuestion = /^(?:кто|что|как|какие|где|когда|найди|нарисуй|покажи)(?:\s|$)/u.test(clean);
+    const previous = !startsQuestion && active.pending && active.pending.until >= performance.now()
+      ? active.pending.text : "";
+    const text = [previous, recognized].filter(Boolean).join(" ");
+    captions.textContent = text;
+    active.pending = null;
     say("Разбираю фразу по графу…");
     try {
       const result = await send(text.slice(0, 1200));
       if (session !== active || active.sequence !== turn.sequence) return;
+      if (result.status === "voice-fragment") {
+        active.pending = { text, until: performance.now() + 4500 };
+        say("Пока слышу часть фразы. Продолжай или начни новый вопрос.");
+        return;
+      }
       if (result.status === "confirm-voice") {
         if (!$("message").value.trim()) $("message").value = text.slice(0, 1200);
         say(result.reply);
@@ -97,9 +143,11 @@
   }
 
   function begin(active) {
+    const echo = player ? normalized(player.text)
+      : recentSpeech?.expires >= performance.now() ? recentSpeech.text : "";
     stopSpeaking();
     const recognizer = new active.model.KaldiRecognizer(rate);
-    const turn = { recognizer, parts: [], frames: 0, quiet: 0, sequence: ++active.sequence };
+    const turn = { recognizer, parts: [], frames: 0, quiet: 0, loud: active.loud, echo, sequence: ++active.sequence };
     active.turn = turn;
     captions.textContent = "";
     recognizer.on("partialresult", (message) => {
@@ -124,22 +172,23 @@
   function frame(active, frame) {
     if (session !== active) return;
     const rms = Math.sqrt(frame.reduce((sum, value) => sum + value * value, 0) / frame.length);
-    const voice = rms > Math.max(player ? 0.022 : 0.009, active.floor * (player ? 4 : 3));
+    const voice = rms > Math.max(player ? 0.024 : 0.009, active.floor * (player ? 4 : 3));
     const turn = active.turn;
     if (!turn) {
       if (!voice && !player) active.floor = Math.min(0.009, active.floor * 0.98 + rms * 0.02);
       active.preroll.push(frame);
       if (active.preroll.length > 4) active.preroll.shift();
       active.loud = voice ? active.loud + 1 : 0;
-      if (active.loud >= 2) {
-        active.loud = 0;
+      if (active.loud >= (player ? 3 : 2)) {
         begin(active);
+        active.loud = 0;
       }
       return;
     }
     if (turn.finishing) return;
     turn.recognizer.acceptWaveformFloat(frame, rate);
     turn.frames += 1;
+    if (voice) turn.loud += 1;
     turn.quiet = voice ? 0 : turn.quiet + 1;
     if (turn.quiet >= silenceFrames || turn.frames >= maxFrames) {
       turn.finishing = true;
@@ -157,20 +206,10 @@
     session = active;
     control.textContent = "Остановить голосовой разговор";
     control.setAttribute("aria-pressed", "true");
-    say("Загружаю локальное распознавание (около 50 МБ при первом запуске)…");
+    say(resident ? "Включаю микрофон…" : "Готовлю модель распознавания. При первой загрузке — около 50 МБ.");
     try {
       await active.context.resume();
-      const vosk = await loadVendor();
-      if (session !== active) return;
-      active.model = new vosk.Model(url("voice/vosk-ru.tar.gz"), -1);
-      await new Promise((resolve, reject) => {
-        active.abortLoading = reject;
-        active.loading = setTimeout(() => reject(new Error("Vosk не загрузился вовремя.")), 45000);
-        active.model.on("load", ({ result }) => result ? resolve() : reject(new Error("Не удалось открыть модель Vosk.")));
-        active.model.on("error", () => reject(new Error("Не удалось открыть модель Vosk.")));
-      });
-      clearTimeout(active.loading);
-      active.abortLoading = null;
+      active.model = await loadModel();
       if (session !== active) return;
       active.stream = await navigator.mediaDevices.getUserMedia({ audio: {
         channelCount: 1, echoCancellation: true, noiseSuppression: true,
@@ -190,7 +229,10 @@
       if (session === active) stop(error.name === "NotAllowedError" ? "Нет разрешения на микрофон." : error.message);
     }
   });
-  window.addEventListener("pagehide", () => { if (session) stop(); });
+  window.addEventListener("pagehide", () => {
+    if (session) stop();
+    if (resident) { resident.terminate(); resident = null; }
+  });
   document.addEventListener("visibilitychange", () => { if (document.hidden && session) stop(); });
   window.digitLiveVoice = { connect: (handler) => { send = handler; }, stop: () => { if (session) stop(); } };
 })();
