@@ -539,6 +539,7 @@ def register_cli(parser):
     canvas = commands.add_parser("serve", help="Открыть локальное полотно графа и MCP")
     canvas.add_argument("--port", type=int, default=8767)
     canvas.add_argument("--flang-module", type=Path, help="Доверенный argue-page.js из сборки flang")
+    canvas.add_argument("--voice-model", type=Path, help="Локальный каталог русской модели Vosk; включает голос")
     parser.set_defaults(func=_command)
 
 
@@ -590,7 +591,7 @@ def _command(args):
         elif command == "serve":
             from digit_cli.knowledge_canvas import serve
 
-            return serve(graph, args.port, args.flang_module)
+            return serve(graph, args.port, args.flang_module, args.voice_model)
         else:
             result = graph.trace(args.run)
     except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:

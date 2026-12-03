@@ -21,6 +21,7 @@ from digit_cli.knowledge_graph import SELF_NAME_TERM, KnowledgeGraph, _flang_rea
 from digit_cli.knowledge_catalog import Catalog, GROUPS
 from digit_cli.knowledge_corpus import corpus_status, document_sections, retrieve, section_page
 from digit_cli.knowledge_inference import Source, check, definition_claim, lexicon, read_batch
+from digit_cli.knowledge_voice import MAX_AUDIO_BYTES, CanvasVoice
 from digit_cli.ruleparse import morph
 
 
@@ -227,9 +228,10 @@ async def _mcp_request(url: str, tool: str | None = None, arguments: dict | None
 
 
 class Canvas:
-    def __init__(self, graph: KnowledgeGraph, flang_module: Path | None):
+    def __init__(self, graph: KnowledgeGraph, flang_module: Path | None, voice: CanvasVoice | None = None):
         self.graph = graph
         self.flang_module = flang_module
+        self.voice = voice
         self.catalog = Catalog(graph.path.parent)
 
     def snapshot(self) -> dict:
@@ -648,6 +650,9 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
         "/canvas.js": ("canvas.js", "text/javascript"),
         "/course-provenance.flang": ("course-provenance.flang", "text/plain"),
     }
+    if canvas.voice:
+        assets["/voice.js"] = ("voice.js", "text/javascript")
+        assets["/voice-capture.js"] = ("voice-capture.js", "text/javascript")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format, *_args):
@@ -655,7 +660,8 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
 
         def _send(self, status, content_type, data):
             self.send_response(status)
-            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            charset = "" if content_type.startswith("audio/") else "; charset=utf-8"
+            self.send_header("Content-Type", content_type + charset)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -663,8 +669,10 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "base-uri 'none'; frame-ancestors 'none'; form-action 'self'" +
+                ("; media-src blob:" if canvas.voice else ""),
             )
+            self.send_header("Permissions-Policy", "microphone=(self)" if canvas.voice else "microphone=()")
             self.end_headers()
             self.wfile.write(data)
 
@@ -693,6 +701,13 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
                     data = data.replace(b"__CANVAS_TOKEN__", token.encode()).replace(
                         b'<body data-mode="file">', b'<body data-mode="server">'
                     )
+                    if canvas.voice:
+                        data = data.replace(
+                            b'<script src="./canvas.js" defer></script>',
+                            b'<script src="./voice.js" defer></script>\n  <script src="./canvas.js" defer></script>',
+                        )
+                        if canvas.voice.can_speak:
+                            data = data.replace(b'data-mode="server"', b'data-mode="server" data-speech="macos"')
                 self._send(200, kind, data)
                 return
             if not self._allowed(api=True):
@@ -732,33 +747,50 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
             if not self._allowed(api=True):
                 self._json(403, {"error": "Недействительный запрос полотна."})
                 return
-            if not self.path.startswith("/api/") or self.headers.get_content_type() != "application/json":
-                self._json(415, {"error": "Нужен запрос JSON к API полотна."})
+            capture = self.path == "/api/voice/transcribe"
+            speaking = self.path == "/api/voice/speak"
+            expected = "audio/wav" if capture else "application/json"
+            if not self.path.startswith("/api/") or self.headers.get_content_type() != expected:
+                self._json(415, {"error": f"Нужен запрос {expected} к API полотна."})
+                return
+            if (capture or speaking) and not canvas.voice:
+                self._json(404, {"error": "Локальный голосовой режим не запущен."})
                 return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= _MAX_BODY:
+                if not 0 < size <= (MAX_AUDIO_BYTES if capture else _MAX_BODY):
                     raise ValueError("Размер запроса вне допустимого диапазона.")
                 self.connection.settimeout(20)
-                body = json.loads(self.rfile.read(size))
-                if not isinstance(body, dict):
-                    raise ValueError("Нужен JSON-объект.")
-                result = canvas.action(self.path.removeprefix("/api/"), body)
+                raw = self.rfile.read(size)
+                if capture:
+                    result = canvas.voice.transcribe(raw)
+                else:
+                    body = json.loads(raw)
+                    if not isinstance(body, dict):
+                        raise ValueError("Нужен JSON-объект.")
+                    if speaking:
+                        audio = canvas.voice.speak(_text(body, "text", size=1000))
+                    else:
+                        result = canvas.action(self.path.removeprefix("/api/"), body)
             except (ValueError, OSError) as exc:
                 self._json(400, {"error": str(exc)})
                 return
             except Exception:
                 self._json(500, {"error": "Ошибка локального полотна или MCP-сервера."})
                 return
-            self._json(200, result)
+            if speaking:
+                self._send(200, "audio/wav", audio)
+            else:
+                self._json(200, result)
 
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def serve(graph: KnowledgeGraph, port: int, flang_module: Path | None) -> int:
+def serve(graph: KnowledgeGraph, port: int, flang_module: Path | None, voice_model: Path | None = None) -> int:
     if flang_module is not None:
         flang_module = flang_module.resolve(strict=True)
-    with make_server(Canvas(graph, flang_module), port) as server:
+    voice = CanvasVoice(voice_model.resolve(strict=True)) if voice_model else None
+    with make_server(Canvas(graph, flang_module, voice), port) as server:
         print(f"Граф Digit · http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()

@@ -755,6 +755,9 @@ function drawDialogue() {
     const actions = element("div", "", "turn-options");
     const status = element("p", "", "feedback");
     status.setAttribute("role", "status");
+    if (window.digitCanvasVoice?.speak) {
+      actions.append(button("Озвучить", () => window.digitCanvasVoice.speak(turn.reply, (message) => feedback(status, message))));
+    }
     if (turn.run_id) {
       actions.append(button("Показать план", () => {
         const id = "run:" + turn.run_id;
@@ -907,6 +910,7 @@ $("close-inspector").addEventListener("click", () => {
 
 const panels = { dialogue: "dialogue-panel", text: "text-form", definition: "definition-form", mcp: "mcp-form" };
 function showTab(tab) {
+  if (tab !== "dialogue") window.digitCanvasVoice?.cancel();
   if (workspace.dataset.overview === "true") setOverview(false);
   for (const [name, id] of Object.entries(panels)) {
     $(name + "-tab").setAttribute("aria-pressed", String(name === tab));

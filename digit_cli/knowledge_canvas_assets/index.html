@@ -43,6 +43,14 @@
           <button class="primary" type="submit">Отправить</button>
           <p class="feedback" aria-live="polite"></p>
         </form>
+        <section id="voice-controls" aria-label="Локальный голосовой ввод" hidden>
+          <div class="turn-options">
+            <button type="button" class="quiet" id="voice-record">Микрофон</button>
+            <button type="button" class="quiet" id="voice-cancel" hidden>Отменить запись</button>
+          </div>
+          <p id="voice-status" class="feedback" role="status">Нажми и скажи фразу. Запись обрабатывается на этом компьютере.</p>
+          <div id="voice-alternatives" class="turn-options" aria-label="Варианты распознавания" hidden></div>
+        </section>
       </section>
       <form id="text-form" hidden>
         <label for="source">Источник</label>
