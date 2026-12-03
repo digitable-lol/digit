@@ -87,9 +87,15 @@
     </section>
     <section class="canvas" aria-label="Полотно графа">
       <header class="canvas-head">
-        <h1 id="canvas-title">Граф знаний</h1>
+        <h1 id="canvas-title">Холст</h1>
         <div class="canvas-actions">
           <span id="counts" class="muted" aria-live="polite"></span>
+          <nav id="scene-tabs" class="tabs" aria-label="Виды полотна">
+            <button type="button" data-board="drawing" aria-pressed="true">Рисунок</button>
+            <button type="button" data-board="proof" aria-pressed="false">Доказательство</button>
+            <button type="button" data-board="sequence" aria-pressed="false">Sequence</button>
+            <button type="button" data-board="c4" aria-pressed="false">C4</button>
+          </nav>
           <select id="run-switch" aria-label="Открыть результат" hidden></select>
           <button id="expand-all" type="button" aria-pressed="false" hidden>Раскрыть всё</button>
           <button id="graph-overview" type="button" aria-pressed="false">Весь граф</button>
@@ -99,25 +105,28 @@
       <p id="graph-feedback" class="feedback" role="status"></p>
       <p id="run-announcement" class="sr-only" role="status"></p>
       <div id="viewport" aria-label="Полотно">
-        <div id="stage">
+        <div id="stage" hidden>
           <svg id="edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
             <g id="edge-lines"></g>
           </svg>
           <div id="nodes"></div>
         </div>
-        <div id="run-graph" role="region" aria-label="Разбор и результат" hidden></div>
+        <svg id="scene-graphic" role="group" aria-label="Рисунок" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="scene-empty" class="scene-empty" hidden><strong id="scene-empty-title"></strong><p id="scene-empty-hint"></p></div>
         <div id="empty" hidden>
           <strong>Начни с источника</strong>
           <p>Добавь текст, чтобы увидеть его разбор в графе.</p>
           <button id="add-first" type="button">Добавить текст</button>
         </div>
+        <div class="zoom" id="zoom-controls" aria-label="Масштаб полотна">
+          <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
+          <span id="zoom-level">100%</span>
+          <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
+          <button id="fit" type="button">Вместить</button>
+          <a id="export-scene" class="reply-source" download="digit-scene.svg" hidden>Скачать SVG</a>
+        </div>
       </div>
-      <div class="zoom" id="zoom-controls" aria-label="Масштаб полотна">
-        <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
-        <span id="zoom-level">100%</span>
-        <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
-        <button id="fit" type="button">Вместить</button>
-      </div>
+      <div id="run-graph" role="region" aria-label="Разбор и результат" hidden></div>
     </section>
     <dialog id="inspector" class="inspector" aria-label="Подробности узла">
       <header class="panel-head"><h2>Подробности узла</h2><button id="close-inspector" type="button" aria-label="Закрыть подробности">×</button></header>

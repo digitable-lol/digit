@@ -37,12 +37,12 @@ def test_full_graph_surfaces_courses_and_downloads_a_true_square(tmp_path):
             )
             page.get_by_label("Сообщение", exact=True).fill("Нарисуй квадрат")
             page.get_by_role("button", name="Отправить").click()
-            drawing = page.get_by_role("img", name="Квадрат")
+            drawing = page.get_by_role("img", name="Квадрат 1", exact=True)
             playwright.expect(drawing.locator("rect")).to_be_visible()
             with page.expect_download() as downloaded:
                 page.get_by_role("link", name="Скачать SVG").click()
-            assert downloaded.value.suggested_filename == "digit-square.svg"
-            rect = ET.parse(downloaded.value.path()).getroot().find("{http://www.w3.org/2000/svg}rect")
+            assert downloaded.value.suggested_filename == "digit-drawing.svg"
+            rect = ET.parse(downloaded.value.path()).getroot().find(".//{http://www.w3.org/2000/svg}rect")
             assert rect is not None and rect.get("width") == rect.get("height")
 
             page.get_by_role("button", name="Весь граф").click()

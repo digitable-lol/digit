@@ -1,0 +1,252 @@
+// Deterministic workspace commands. Objects have stable IDs; history is not the scene.
+const emptyDrawing = () => ({ objects: [], edges: [], focus: [] });
+export const blankScene = () => ({ next: 1, drawing: emptyDrawing(), sequence: null, c4: null, proof: null, draft: null, history: [] });
+export const shapes = {
+  circle: { label: "Круг", forms: ["круг", "круга", "кругу", "кругом", "круге"] },
+  square: { label: "Квадрат", forms: ["квадрат", "квадрата", "квадрату", "квадратом", "квадрате"] },
+  outline: { label: "Окружность", forms: ["окружность", "окружности", "окружностью"] },
+};
+const clean = (text) => text.normalize("NFC").trim().replace(/[.!?]+$/u, "").trim();
+const key = (text) => clean(text).toLocaleLowerCase("ru").replaceAll("ё", "е").replace(/\s+/gu, " ");
+const shapeOf = (word, grounding) => {
+  const readings = (grounding?.tokens || []).filter((token) => key(token.word) === word)
+    .flatMap((token) => token.readings.filter(({ pos }) => pos === "сущ").map(({ lemma }) => lemma));
+  return Object.keys(shapes).find((kind) => shapes[kind].forms.some((form) => form === word || readings.includes(form)));
+};
+const id = (scene) => `o${scene.next++}`;
+const plain = (value) => clean(value).replace(/^[«"']+|[»"']+$/gu, "").trim();
+const capped = (value) => Array.from(value).length <= 64 && value;
+
+const reply = (view, text, trace, status = "scene") => ({ status, view, reply: text, trace });
+const clarify = (view, text, why) => reply(view, text, [{ kind: "check", title: "Нужно уточнение", detail: why }], "clarify");
+const step = (kind, title, detail) => ({ kind, title, detail });
+
+function reference(drawing, text, grounding) {
+  const ref = key(text).match(/^([а-я]+)(?:\s*#?\s*(\d{1,3}))?$/u);
+  const kind = ref && shapeOf(ref[1], grounding);
+  const matching = kind ? drawing.objects.filter((object) => object.kind === kind && (!ref[2] || object.ordinal === Number(ref[2]))) : [];
+  if (matching.length === 1) return { object: matching[0] };
+  return { error: matching.length ? `Какой именно? На холсте есть: ${matching.map(({ label }) => label).join(", ")}. Укажи номер.`
+    : `Не вижу на холсте фигуру «${text}».` };
+}
+
+function separatePoint(drawing, start, dx, dy) {
+  let { x, y } = start;
+  while (drawing.objects.some((node) => Math.abs(node.x - x) < 112 && Math.abs(node.y - y) < 100)) { x += dx; y += dy; }
+  return { x, y };
+}
+
+function newShape(scene, name, direction, anchor, grounding) {
+  const d = scene.drawing, kind = shapeOf(name, grounding);
+  if (!kind) return clarify("drawing", "Пока могу нарисовать круг, квадрат или окружность.", `Неизвестный вид фигуры: «${name}».`);
+  if (d.objects.length >= 100) return clarify("drawing", "На холсте уже 100 фигур.", "Достигнут лимит фигур текущего холста.");
+  const shifts = { справа: [168, 0], слева: [-168, 0], выше: [0, -150], над: [0, -150], ниже: [0, 150], под: [0, 150] };
+  const [dx, dy] = shifts[direction] || [168, 0];
+  const base = anchor ? reference(d, anchor, grounding) : { object: d.objects.at(-1) };
+  if (base.error) return clarify("drawing", base.error, "Опорная фигура не определена однозначно; холст не изменён.");
+  const position = base.object ? separatePoint(d, { x: base.object.x + dx, y: base.object.y + dy }, dx, dy) : { x: 0, y: 0 };
+  const ordinal = 1 + d.objects.filter((node) => node.kind === kind).length;
+  const object = { id: id(scene), kind, ordinal, label: `${shapes[kind].label} ${ordinal}`, ...position };
+  d.objects.push(object);
+  d.focus = base.object ? [base.object.id, object.id] : [object.id];
+  return reply("drawing", base.object ? `Добавил «${object.label}» ${direction || "справа"} от «${base.object.label}».` : `Добавил «${object.label}».`, [
+    step("intent", "Создать фигуру", shapes[kind].label),
+    ...(base.object ? [step("context", `Опора: ${base.object.label}`, `Выбран объект ${base.object.id}; направление — ${direction || "справа"}.`)] : []),
+    step("result", object.label, `Объект ${object.id}, координаты (${position.x}, ${position.y}).`),
+  ]);
+}
+
+function connectDrawing(scene, pair, grounding) {
+  const d = scene.drawing;
+  const refs = pair ? pair.map((part) => reference(d, part, grounding))
+    : d.focus.map((value) => ({ object: d.objects.find((node) => node.id === value) }));
+  const error = refs.find((ref) => ref.error)?.error;
+  if (error || refs.length !== 2 || refs.some((ref) => !ref.object)) return clarify("drawing", error || "Какие две фигуры соединить? Например: «Соедини круг 1 и квадрат 1».",
+    "Нужны два однозначно определённых объекта; связи не изменены.");
+  const [a, b] = refs.map((ref) => ref.object);
+  if (a.id === b.id) return clarify("drawing", "Укажи две разные фигуры.", `Обе ссылки указывают на ${a.label}.`);
+  const exists = d.edges.some(({ from, to }) => (from === a.id && to === b.id) || (from === b.id && to === a.id));
+  if (!exists) d.edges.push({ from: a.id, to: b.id });
+  d.focus = [a.id, b.id];
+  return reply("drawing", exists ? "Эти фигуры уже соединены." : `Соединил «${a.label}» и «${b.label}».`, [
+    step("intent", "Соединить фигуры", "Добавление связи между существующими объектами."),
+    step("context", `${a.label} → ${b.label}`, pair ? "Фигуры найдены по именам и номерам." : "«Их» — пара объектов из последней операции на холсте."),
+    step("result", exists ? "Связь уже есть" : "Связь сохранена", `${a.id} → ${b.id}`),
+  ]);
+}
+
+const diagramType = /^(?:(?:нарисуй|создай|построй|начерти)(?: мне)?\s+)?(?:диаграмму\s+)?(sequence(?: diagram)?|диаграмм[ауы] последовательности|последовательность|c4(?: c[123])?|c[- ]?level|с4(?: с[123])?|контекстную диаграмму)$/iu;
+const diagramExample = "Клиент → API: запрос (можно несколько строк)";
+const c4Kinds = { человек: "person", система: "system", контейнер: "container", компонент: "component" };
+const c4Levels = { 1: "системный контекст", 2: "контейнеры", 3: "компоненты" };
+const unlead = (q) => q.replace(/^(?:(?:а|теперь|и) )+/u, "");
+const diagramRequest = (text) => {
+  const q = unlead(key(text));
+  return q.match(diagramType) || q.replace(/\s+(?:для|про)\s+.+$/u, "").match(diagramType);
+};
+
+function links(text) {
+  return text.split(/[;\n]+/u).filter((line) => line.trim()).map((line) => {
+    const match = line.match(/^\s*(.+?)\s*(?:→|->)\s*([^:]+?)\s*(?::\s*(.+))?\s*$/u);
+    return match && [plain(match[1]), plain(match[2]), plain(match[3] || "")];
+  });
+}
+
+function addLinks(view, model, input) {
+  const items = links(input);
+  const names = view === "sequence" ? model.people : model.objects.map(({ label }) => label);
+  const index = new Map(names.map((name, i) => [key(name), i]));
+  if (!items.length || items.some((item) => !item || key(item[0]) === key(item[1]) && view !== "sequence"
+    || !index.has(key(item[0])) || !index.has(key(item[1])) || !capped(item[2]))) return clarify(view,
+    `Укажи две известные ${view === "sequence" ? "стороны" : "сущности"} и подпись связи: «${view === "sequence" ? diagramExample : "Клиент → Портал: открывает"}».`,
+    "Ни одна связь из этой реплики не добавлена: адресаты или подпись не определены.");
+  if (model.edges.length + items.length > 40) return clarify(view, "На этой схеме помещается до 40 связей.", "Новые связи не добавлены.");
+  for (const [from, to, label] of items) model.edges.push({ from: index.get(key(from)), to: index.get(key(to)), label });
+  return reply(view, `Добавил связей: ${items.length}.`, [step("intent", "Добавить связи", items.map(([a, b, label]) => `${a} → ${b}: ${label}`).join("\n")),
+    step("context", "Существующие участники", names.join(", "))]);
+}
+
+export function isSceneCommand(text, scene, board) {
+  const q = unlead(key(text));
+  return Boolean(diagramRequest(text)) || /^(?:нарисуй|начерти|добавь|соедини|свяжи)(?:\s|$)/u.test(q)
+    || /^(?:участники|уровень|название|элементы|сообщения|связи)\s*:/u.test(q)
+    || Boolean((scene?.draft || ["sequence", "c4"].includes(board)) && (/→|->/u.test(text) || /^(?:участвуют|участники) /u.test(q)
+      || /^(?:[cс]?[123]|первый уровень|второй уровень|третий уровень|отмени схему)$/u.test(q)));
+}
+
+export function executeScene(scene, text, grounding = null, board = null) {
+  const q = unlead(key(text));
+  if (q === "отмени схему" && scene.draft) {
+    const { type } = scene.draft;
+    scene.draft = null;
+    return reply(type, "Уточнение остановлено. Нарисованное не удалено.", [step("result", "Остановлено", "Другие объекты холста не менялись.")]);
+  }
+  const diagram = diagramRequest(text);
+  if (diagram) {
+    const type = /^(?:sequence|диаграмм|последовательность)/u.test(diagram[1]) ? "sequence" : "c4";
+    if (scene.draft?.type !== type) scene.draft = { type };
+    if (type === "sequence") {
+      if (scene.sequence?.people.length) return reply(type, `Sequence открыта. Участники: ${scene.sequence.people.join(", ")}. Каким сообщением продолжить?`, [step("context", "Существующая схема", "Участники и порядок уже сохранены.")]);
+      return clarify(type, "Кто участвует? Напиши, например: «Участники: Клиент, API, База».", "Для sequence сначала нужны участники, затем сообщения по порядку.");
+    }
+    if (scene.c4?.level) return reply(type, `Открыл C${scene.c4.level}. Какие элементы или связи добавить?`, [step("context", "Существующая схема C4", scene.c4.title)]);
+    const level = Number(diagram[1].match(/[cс]([123])$/u)?.[1] || 0);
+    if (level) scene.c4 = { level, title: "", objects: [], edges: [] };
+    return clarify(type, level ? `Что показать на C${level}? Напиши «Название: …».` : "Какой уровень C4? 1 — контекст системы, 2 — контейнеры, 3 — компоненты.",
+      "У C4 глубина определяет границы схемы и допустимые типы элементов.");
+  }
+  const [field, ...parts] = clean(text).split(":");
+  const value = parts.join(":").trim();
+  const target = ["sequence", "c4"].includes(board) ? board : scene.draft?.type;
+  if (target === "sequence") {
+    const naturalPeople = clean(text).match(/^(?:участники|участвуют)\s+(.+)$/iu)?.[1];
+    if (key(field) === "участники" || naturalPeople) {
+      const names = (naturalPeople || value).split(/\s*[,;]\s*|\s+и\s+/iu).map(plain).filter(Boolean);
+      if (names.length < 2 || names.length > 8 || names.some((name) => !capped(name)) || new Set(names.map(key)).size !== names.length) {
+        return clarify(target, "Укажи от 2 до 8 разных участников через запятую.", "Нужны разные имена для линий жизни.");
+      }
+      if (scene.sequence?.edges.length) return clarify(target, "Участники уже участвуют в сообщениях; продолжи существующую схему.", "Замена участников могла бы оборвать сохранённые связи.");
+      scene.sequence = { people: names, edges: [] };
+      return reply(target, `Участники на холсте. Какое сообщение первое? Например: «${names[0]} → ${names[1]}: запрос».`, [step("intent", "Создать линии жизни", names.join(" · "))]);
+    }
+    if (/→|->/u.test(text)) return scene.sequence ? addLinks(target, scene.sequence, key(field) === "сообщения" ? value : text)
+      : clarify(target, "Сначала перечисли участников: «Участники: Клиент, API».", "Отправитель и получатель пока не объявлены.");
+  }
+  if (target === "c4") {
+    const level = q.match(/^(?:уровень\s*:\s*)?[cс]?([123])$/u)?.[1] ||
+      { "первый уровень": "1", "второй уровень": "2", "третий уровень": "3" }[q];
+    if (level) {
+      if (scene.c4?.title && scene.c4.level !== Number(level)) return clarify(target, "Уровень текущей схемы уже задан.", "Смена уровня изменила бы смысл существующих элементов.");
+      scene.c4 ||= { level: Number(level), title: "", objects: [], edges: [] };
+      if (!scene.c4.title) scene.c4.level = Number(level);
+      return clarify(target, `C${level} — ${c4Levels[level]}. Укажи «Название: …» для ${level === "3" ? "контейнера" : "системы"}.`, "Без границы неясно, какие элементы находятся внутри.");
+    }
+    const c4 = scene.c4;
+    if (c4 && key(field) === "название" && capped(value)) {
+      c4.title = value;
+      const kinds = ["человек", "система", ...(c4.level === 1 ? [] : ["контейнер"]), ...(c4.level === 3 ? ["компонент"] : [])];
+      if (c4.level === 1 && !c4.objects.some((node) => node.scope)) c4.objects.unshift({ label: value, kind: "system", scope: true });
+      else if (c4.level === 1) c4.objects.find((node) => node.scope).label = value;
+      return reply(target, `Граница «${value}» задана. Добавь элементы: «Элементы: ${kinds[0]} Клиент; ${kinds.at(-1)} API».`, [step("context", `C${c4.level} · ${c4Levels[c4.level]}`, value)]);
+    }
+    if (c4?.title && key(field) === "элементы") {
+      const parsed = value.split(/\s*;\s*/u).map((part) => part.match(/^(человек|система|контейнер|компонент)\s+(.+)$/iu));
+      const minLevel = { person: 1, system: 1, container: 2, component: 3 };
+      const used = new Set(c4.objects.map(({ label }) => key(label)));
+      const nodes = [];
+      for (const item of parsed) {
+        const label = item && plain(item[2]);
+        const kind = item && c4Kinds[key(item[1])];
+        if (!capped(label || "") || minLevel[kind] > c4.level || used.has(key(label)) || c4.objects.length + nodes.length >= 16) {
+          return clarify(target, "Проверь вид элемента, уникальность имени и уровень C4.", "Элементы этой команды не добавлены.");
+        }
+        used.add(key(label));
+        nodes.push({ label, kind });
+      }
+      c4.objects.push(...nodes);
+      return reply(target, "Элементы добавлены. Кто с кем связан и зачем? Например: «Клиент → API: отправляет запрос».",
+        [step("context", `Уровень C${c4.level}`, c4.title), step("intent", "Добавить элементы", nodes.map(({ label }) => label).join(", "))]);
+    }
+    if (/→|->/u.test(text)) return c4?.title ? addLinks(target, c4, key(field) === "связи" ? value : text)
+      : clarify(target, "Сначала выбери уровень C4, задай название и добавь элементы.", "Связи можно сделать только между уже определёнными элементами.");
+  }
+  const draw = q.match(/^(?:нарисуй|начерти|добавь)(?: мне)? (?:простой |простую )?(.+)$/u);
+  if (draw) {
+    const positionFirst = draw[1].match(/^(справа|слева|выше|ниже|над|под)(?: от)? (.+?) ([а-я]+)$/u);
+    if (positionFirst) return newShape(scene, positionFirst[3], positionFirst[1], positionFirst[2], grounding);
+    const shapeFirst = draw[1].match(/^([а-я]+) (справа|слева|выше|ниже|над|под)(?: от)? (.+)$/u);
+    if (shapeFirst) return newShape(scene, shapeFirst[1], shapeFirst[2], shapeFirst[3], grounding);
+    if (shapeOf(draw[1], grounding)) return newShape(scene, draw[1], null, null, grounding);
+    if (/^(?:справа|слева|выше|ниже|над|под)\s|\s(?:справа|слева|выше|ниже|над|под)\s/u.test(draw[1])) {
+      return clarify("drawing", "Укажи вид фигуры и существующую опору: «Нарисуй справа от круга квадрат».", "Пространственная команда разобрана не полностью.");
+    }
+  }
+  const link = q.match(/^(?:соедини|свяжи)(?: (.+))?$/u);
+  if (link) {
+    if (link[1] === "их") return connectDrawing(scene, null, grounding);
+    const pair = link[1]?.split(/\s+(?:и|с)\s+/u);
+    if (pair?.length === 2) return connectDrawing(scene, pair, grounding);
+    return clarify("drawing", "Какие фигуры соединить? Например: «Соедини их» или «Соедини круг 1 и квадрат 1».", "Пара фигур не задана.");
+  }
+  return null;
+}
+
+const stateKey = "active";
+let database;
+function db() {
+  return database ||= new Promise((resolve, reject) => {
+    const request = indexedDB.open("digitable-digit-workspace", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("scenes");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(new Error("Не удалось открыть хранилище холста."));
+  });
+}
+
+// Transaction includes the read and mutation so two tabs cannot overwrite one another.
+export async function sceneTransaction(namespace, update = null) {
+  const connection = await db();
+  return new Promise((resolve, reject) => {
+    const tx = connection.transaction("scenes", update ? "readwrite" : "readonly");
+    const store = tx.objectStore("scenes");
+    const key = `${stateKey}:${namespace}`;
+    const read = store.get(key);
+    let scene, result, failure;
+    read.onsuccess = () => {
+      try {
+        scene = read.result || blankScene();
+        result = update?.(scene);
+        if (result) store.put(scene, key);
+      } catch (error) { failure = error; tx.abort(); }
+    };
+    tx.oncomplete = () => resolve({ scene, result });
+    tx.onabort = () => reject(failure || new Error("Изменение не сохранено на холсте."));
+  });
+}
+
+export function sceneTurn(scene, result, text, grounding) {
+  const turn = { ...result, id: `s${scene.next++}`, text, grounding, sceneRun: true,
+    decision: [...(grounding ? [step("language", grounding.grammar, grounding.detail)] : []), ...result.trace] };
+  scene.history = [...scene.history.slice(-29), turn];
+  scene.lastRunId = turn.id;
+  return turn;
+}

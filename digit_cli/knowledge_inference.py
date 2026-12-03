@@ -92,7 +92,11 @@ def _atom(form: str) -> Literal | None:
     return None
 
 
-def check(reading: dict, premises: list[tuple[dict, Source]]) -> tuple[str, list[Source], str]:
+def _predicate(literal: Literal) -> str:
+    return ("не " if literal.negative else "") + literal.predicate
+
+
+def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: dict | None = None) -> tuple[str, list[Source], str]:
     """Forward-chain unary implications for the named subject, with provenance."""
     sentences = reading["sentences"]
     if len(sentences) != 1:
@@ -106,43 +110,61 @@ def check(reading: dict, premises: list[tuple[dict, Source]]) -> tuple[str, list
         return "unread", [], "Пока могу проверять только утверждение об одном названном объекте."
 
     rules = defaultdict(list)
-    roots: dict[Literal, Source] = {}
+    roots: dict[Literal, tuple[Source, str]] = {}
+    unread = []
     for parsed, source in premises:
         for line in parsed["sentences"]:
             if line["status"] != "read" or len(line["forms"]) != 1:
+                unread.append(line["text"])
                 continue
             form = line["forms"][0]
             cited = Source(source.node, source.name, source.quote or line["text"])
             if (literal := _atom(form)) and literal.name == target.name:
-                roots.setdefault(literal, cited)
+                roots.setdefault(literal, (cited, _form(form)))
             elif rule := _RULE.fullmatch(_form(form)):
                 key = Literal(rule[3], target.name, bool(rule[2]))
                 value = Literal(rule[5], target.name, bool(rule[4]))
-                rules[key].append((value, cited))
+                rules[key].append((value, cited, _form(form)))
 
-    steps: dict[Literal, tuple[Literal | None, Source]] = {item: (None, src) for item, src in roots.items()}
+    steps: dict[Literal, tuple[Literal | None, Source, str]] = {item: (None, src, form) for item, (src, form) in roots.items()}
     queue = deque(roots)
     while queue:
         item = queue.popleft()
-        for inferred, source in rules[item]:
+        for inferred, source, form in rules[item]:
             if inferred not in steps:
-                steps[inferred] = (item, source)
+                steps[inferred] = (item, source, form)
                 queue.append(inferred)
 
-    def path(item: Literal) -> tuple[list[Source], Literal | None]:
+    def path(item: Literal) -> tuple[list[Source], Literal | None, dict]:
         sources = []
+        arrows = []
         contested = None
-        while item is not None:
+        while True:
             if item.opposite() in steps:
                 contested = item
-            item, source = steps[item]
+            previous, source, form = steps[item]
             sources.append(source)
-        return list(reversed(sources)), contested
+            data = {"form": form, "text": source.quote}
+            if previous is None:
+                return list(reversed(sources)), contested, {"initial": data, "arrows": list(reversed(arrows))}
+            arrows.append({**data, "from": _predicate(previous), "to": _predicate(item)})
+            item = previous
+
+    if certificate is not None:
+        certificate.update(subject=target.name, verdict="unproven", support=None, opposite=None, unread=unread[:20])
 
     for item, verdict in ((target, "yes"), (target.opposite(), "no")):
         if item in steps:
-            sources, contested = path(item)
+            sources, contested, witness = path(item)
             if contested is not None:
-                return "conflict", sources + path(contested.opposite())[0], ""
+                contradictory_sources, _, contradictory_witness = path(contested.opposite())
+                if certificate is not None:
+                    certificate.update(verdict="conflict", support=witness, opposite=contradictory_witness)
+                return "conflict", sources + contradictory_sources, ""
+            if certificate is not None:
+                if verdict == "yes":
+                    certificate.update(verdict="proven", support=witness)
+                else:
+                    certificate.update(verdict="opposite", opposite=witness)
             return verdict, sources, ""
     return "unknown", [], ""

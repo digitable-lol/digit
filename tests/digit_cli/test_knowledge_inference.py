@@ -24,6 +24,9 @@ def test_inference_traces_a_chain_and_rejects_mismatched_variables():
                                    invalid)])[0] == "unknown"
     chain = base + [(_read("[1] все x: если млекопитающее(x), то живой(x)"), second_rule)]
     assert check(target, chain) == ("yes", [fact, first_rule, second_rule], "")
+    witness = {}
+    assert check(target, chain, certificate=witness)[0] == "yes"
+    assert [arrow["to"] for arrow in witness["support"]["arrows"]] == ["млекопитающее", "живой"]
     assert check(target, chain + [(_read("[1] не кот(арго)"), invalid)])[0:2] == (
         "conflict", [fact, first_rule, second_rule, invalid],
     )
@@ -54,6 +57,11 @@ def test_real_flang_uses_current_definitions_and_cites_graph_nodes(tmp_path):
     assert canvas.answer("Верно ли, что Сократ не смертен?")["verdict"] == "no"
     canvas.action("remember", {"text": "Сократ не смертен.", "source": "Противоречащая запись"})
     assert canvas.answer(question)["verdict"] == "conflict"
+    local = canvas.answer("Все люди смертны. Сократ — человек. Следовательно, Сократ смертен.")
+    assert local["proofGraph"]["verdict"] == "proven"
+    assert local["proofGraph"]["support"]["arrows"][0]["from"] == "человек"
+    assert local["proofGraph"]["support"]["arrows"][0]["to"] == "смертный"
+    assert local["options"] == []
 
     canvas.answer("Запомни: Арго — планета")
     assert canvas.answer("Арго — планета?")["verdict"] == "yes"

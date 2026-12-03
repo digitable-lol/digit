@@ -51,12 +51,12 @@ def test_vosk_streams_partials_and_new_speech_cancels_the_previous_answer():
                 origin = f"http://127.0.0.1:{server.server_port}/"
                 page.goto(origin)
                 page.get_by_role("button", name="Начать голосовой разговор").click()
-                pw.expect(page.get_by_role("img", name="Квадрат")).to_be_visible(timeout=55_000)
+                pw.expect(page.get_by_role("img", name="Квадрат 1", exact=True)).to_be_visible(timeout=55_000)
                 pw.expect(page.locator("#run-switch option:not([disabled])")).to_have_count(2, timeout=15_000)
                 pw.expect(page.locator('#run-graph [data-step="result"]')).to_contain_text("земля", ignore_case=True)
                 events = page.evaluate("voiceEvents")
                 assert events[0][0] == "partial", events
-                first = next(i for i, event in enumerate(events) if event == ["Milena", "Вот квадрат."])
+                first = next(i for i, event in enumerate(events) if event == ["Milena", "Добавил «Квадрат 1»."])
                 cut = events.index(["cancel"])
                 second = next(i for i, event in enumerate(events) if event[0] == "Milena" and "земля" in event[1].lower())
                 assert first < cut < second, events
@@ -74,7 +74,7 @@ def test_vosk_streams_partials_and_new_speech_cancels_the_previous_answer():
                     window.digitBrowser.request('/dialogue', { text, voice: true })))
                 """)
                 assert [reply["status"] for reply in fragments] == ["voice-fragment"] * 4
-                assert page.evaluate("() => digitBrowser.request('/graph').then(g => g.dialogue.length)") == 2
+                assert page.evaluate("() => digitBrowser.request('/graph').then(g => g.dialogue.length)") == 1
                 page.get_by_role("button", name="Начать голосовой разговор").click()
                 pw.expect(page.locator("#live-voice-status")).to_contain_text("Слушаю", timeout=3500)
                 page.get_by_role("button", name="Остановить голосовой разговор").click()

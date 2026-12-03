@@ -120,7 +120,7 @@ def test_real_vosk_voice_from_browser_waits_for_confirmation(tmp_path):
                 page.get_by_role("button", name="нарисуй круг", exact=True).click()
             playwright.expect(draft).to_have_value("нарисуй круг")
             page.get_by_role("button", name="Отправить").click()
-            playwright.expect(page.get_by_role("img", name="Круг")).to_be_visible()
+            playwright.expect(page.get_by_role("img", name="Круг 1", exact=True)).to_be_visible()
             if sys.platform == "darwin" and voice.can_speak:
                 with page.expect_response(lambda response: response.url.endswith("/api/voice/speak")) as spoken:
                     page.get_by_role("button", name="Озвучить").click()

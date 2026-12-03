@@ -331,6 +331,13 @@ class Canvas:
 
         assertion = re.fullmatch(r"(?:а\s+)?(?:верно|правда|следует) ли\s*,\s*что\s+(.+)",
                                  text.strip(), re.IGNORECASE)
+        syllogism = re.fullmatch(r"(?:силлогизм\s*:\s*)?([\s\S]+?[.;])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)",
+                                  text.strip(), re.IGNORECASE)
+        if syllogism:
+            return self.infer(syllogism[2], premises=syllogism[1])
+        if re.match(r"^силлогизм(?:[ :：]|$)", question):
+            return {"status": "clarify", "reply": "Укажи посылки и вывод. Например: «Все люди смертны. "
+                    "Сократ — человек. Следовательно, Сократ смертен»."}
         if assertion:
             return self.infer(assertion[1])
         if re.fullmatch(r"[А-ЯЁа-яё-]+\s+[—–-]\s+(?:не\s+)?[А-ЯЁа-яё-]+\?", text.strip()):
@@ -533,20 +540,23 @@ class Canvas:
             summary = "Вот что говорят определения. Для более точного сравнения можно добавить в граф свойства обоих понятий."
         return {**result, "reply": " ".join([summary, *quotes])}
 
-    def infer(self, assertion: str) -> dict:
+    def infer(self, assertion: str, *, premises: str | None = None) -> dict:
         result = {"status": "inference", "understood": ["Проверка по графу · Flang"]}
         if self.flang_module is None:
             return {**result, "reply": "Для проверки по графу нужен локальный модуль Flang."}
         assertion = assertion.strip().rstrip("?!. ")
         definitions, notes = self.graph.flang_context()
         # A question in a note isn't an assertion. Flang's reader strips punctuation.
-        candidates = [(item["body"], Source(f"note:{item['id']}", item["source"], ""))
-                      for item in notes if "?" not in item["body"]]
-        candidates.extend(
-            (definition_claim(item), Source(f"definition:{item['id']}", item["term"],
-                                            f"{item['term']} — {item['body']}"))
-            for item in definitions if "?" not in item["body"]
-        )
+        if premises is not None:
+            candidates = [] if "?" in premises else [(premises, Source("", "Текущая реплика", ""))]
+        else:
+            candidates = [(item["body"], Source(f"note:{item['id']}", item["source"], ""))
+                          for item in notes if "?" not in item["body"]]
+            candidates.extend(
+                (definition_claim(item), Source(f"definition:{item['id']}", item["term"],
+                                                f"{item['term']} — {item['body']}"))
+                for item in definitions if "?" not in item["body"]
+            )
         if len(candidates) > 128 or sum(len(text) for text, _ in candidates) > 64_000:
             return {**result, "reply": "Граф слишком большой для текущей проверки Flang. Нужен выбор раздела графа."}
         try:
@@ -554,22 +564,23 @@ class Canvas:
                                           lexicon(definitions))
         except (OSError, ValueError, subprocess.SubprocessError):
             return {**result, "reply": "Не удалось запустить локальный разбор Flang."}
-        verdict, sources, reason = check(goal, list(zip(readings, (src for _, src in candidates), strict=True)))
+        certificate = {"assertion": assertion}
+        verdict, sources, reason = check(goal, list(zip(readings, (src for _, src in candidates), strict=True)),
+                                         certificate=certificate)
         if verdict == "unread":
             return {**result, "reply": f"Flang не смог проверить это утверждение. {reason}".strip()}
         if verdict == "unknown":
-            return {**result, "reply": "Из сохранённых утверждений не следует ни это, ни обратное. "
-                                       "Добавь недостающую посылку во вкладке «Текст»."}
+            return {**result, "proofGraph": certificate, "reply": "Из разобранных утверждений не следует ни это, ни обратное."}
         heading = {
-            "yes": f"Да, из записей графа следует: «{assertion}».",
+            "yes": f"Да, из {'посылок' if premises is not None else 'записей графа'} следует: «{assertion}».",
             "no": f"Нет: записи графа подтверждают отрицание утверждения «{assertion}».",
             "conflict": "Записи графа противоречат друг другу. Однозначный вывод сделать нельзя.",
         }[verdict]
         sources = list(dict.fromkeys(sources))
         options = [{"label": f"Источник: {src.name}", "node": src.node}
-                   for src in {source.node: source for source in sources}.values()]
+                   for src in {source.node: source for source in sources if source.node}.values()]
         quotes = "; ".join(f"«{src.quote.rstrip('.')}»" for src in sources)
-        return {**result, "verdict": verdict, "reply": f"{heading} Основания: {quotes}.", "options": options}
+        return {**result, "verdict": verdict, "proofGraph": certificate, "reply": f"{heading} Основания: {quotes}.", "options": options}
 
     def action(self, action: str, body: dict) -> dict:
         if action == "remember":
@@ -649,6 +660,8 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
         "/": ("index.html", "text/html"),
         "/canvas.css": ("canvas.css", "text/css"),
         "/canvas.js": ("canvas.js", "text/javascript"),
+        "/workspace-scene.js": ("workspace-scene.js", "text/javascript"),
+        "/workspace-draw.js": ("workspace-draw.js", "text/javascript"),
         "/course-provenance.flang": ("course-provenance.flang", "text/plain"),
         "/digitable-logo.png": ("digitable-logo.png", "image/png"),
     }

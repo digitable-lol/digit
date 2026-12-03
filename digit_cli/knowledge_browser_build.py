@@ -98,7 +98,7 @@ def build_browser(
         raise ValueError("Выбери пустой каталог сборки.")
     target.mkdir(parents=True, exist_ok=True)
     for name in ("canvas.js", "canvas.css", "browser-engine.js", "corpus-worker.js", "course-provenance.flang",
-                 "utterance-evidence.js", "dialogue-local.js", "digitable-logo.png"):
+                 "utterance-evidence.js", "dialogue-local.js", "workspace-scene.js", "workspace-draw.js", "digitable-logo.png"):
         shutil.copyfile(_WEB / name, target / name)
     shutil.copyfile(flang, target / "flang-reader.js")
     shutil.copyfile(utterance, target / "flang-utterance.js")

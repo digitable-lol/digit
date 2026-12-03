@@ -40,9 +40,12 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
                 page.get_by_label("Сообщение", exact=True).fill(text)
                 page.get_by_role("button", name="Отправить").click()
                 result = page.locator("#run-graph")
-                p.expect(result).to_contain_text(text)
+                p.expect(result).to_contain_text(text[:76])
                 p.expect(result).to_be_visible()
                 return result
+
+            def open_analysis(run):
+                run.locator(".flow-analysis > summary").click()
 
             # The dock must stay usable before the first execution, with voice enabled.
             send = page.get_by_role("button", name="Отправить", exact=True)
@@ -53,12 +56,14 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
 
             hello = say("Привет, как дела?")
             p.expect(hello).to_contain_text("Я на связи. Что разберём?")
+            open_analysis(hello)
             hello.get_by_text("Языковой разбор · Flang").click()
             p.expect(hello).to_contain_text("привет → привет")
             p.expect(say("привет")).to_contain_text("Чем помочь?")
             state = say("как дела?")
             p.expect(state).to_contain_text("Я на связи.")
-            p.expect(state.get_by_role("heading", name="Как Digit решил")).to_be_visible()
+            p.expect(state.get_by_text("Как Digit решил", exact=False).first).to_be_visible()
+            open_analysis(state)
             p.expect(state.locator('[data-step="intent"]')).to_contain_text("Вопрос о состоянии")
             language = state.locator('[data-step="language"]')
             p.expect(language).to_contain_text("Предложение не разобрано")
@@ -70,6 +75,7 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(say("Что такое теория категорий?")).to_contain_text("Теория категорий изучает объекты и морфизмы")
             follow = say("А какие бывают категории?")
             p.expect(follow).to_contain_text("Set — множества и функции")
+            open_analysis(follow)
             context = follow.locator('[data-step="context"]')
             context.locator("summary").click()
             p.expect(context).to_contain_text("Что такое теория категорий?")
@@ -95,29 +101,73 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(say("руководитель кто такой руководитель")).to_contain_text("Руководитель организует работу")
             p.expect(say("Запомни: сталь — сплав железа")).to_contain_text("Сохранил")
             ambiguity = say("Стали холоднее")
+            open_analysis(ambiguity)
             ambiguity.get_by_text("Языковой разбор · Flang").click()
             p.expect(ambiguity).to_contain_text("сталь [сущ")
             p.expect(ambiguity).to_contain_text("стать [глагол")
             p.expect(ambiguity.get_by_role("button", name="сталь · Добавлено из диалога")).to_be_visible()
             contextual = say("Они говорили о стали.")
+            open_analysis(contextual)
             contextual.get_by_text("Языковой разбор · Flang").click()
             p.expect(contextual).to_contain_text("сталь [предл] ← о → стали (предлог; дерево 1)")
             p.expect(contextual).to_contain_text("стать [глагол")
             p.expect(contextual).not_to_contain_text("стать [*] ← о → стали")
             unknown = say("Взбумпф")
+            open_analysis(unknown)
             unknown.get_by_text("Языковой разбор · Flang").click()
             p.expect(unknown).to_contain_text("нет словарного чтения")
             circle = say("Нарисуй круг")
             circle_id = page.locator("#run-switch").input_value()
-            answer = circle.locator('[data-step="result"]')
-            p.expect(answer.get_by_role("img", name="Круг").locator("circle")).to_be_visible()
-            p.expect(circle.locator('[data-step="intent"]')).to_contain_text("Генерация SVG")
-            assert answer.bounding_box()["y"] > circle.get_by_role("heading", name="Как Digit решил").bounding_box()["y"]
+            svg = page.locator("#scene-graphic")
+            first = svg.get_by_role("img", name="Круг 1", exact=True)
+            p.expect(first.locator("circle")).to_be_visible()
+            assert circle.locator("svg").count() == 0
+            assert not circle.locator(".flow-analysis").evaluate("el => el.open")
+            x = int(first.get_attribute("data-x"))
+            p.expect(say("Нарисуй справа от круга квадрат")).to_contain_text("справа от «Круг 1»")
+            square = svg.get_by_role("img", name="Квадрат 1", exact=True)
+            assert int(square.get_attribute("data-x")) > x
+            assert int(first.get_attribute("data-x")) == x
+            p.expect(say("Соедини их")).to_contain_text("Соединил «Круг 1» и «Квадрат 1»")
+            edge = svg.locator(f'[data-from="{first.get_attribute("data-object-id")}"][data-to="{square.get_attribute("data-object-id")}"]')
+            p.expect(edge).to_have_count(1)
+            p.expect(say("Соедини их")).to_contain_text("уже соединены")
+            p.expect(edge).to_have_count(1)
+            camera = svg.get_attribute("viewBox")
+            say("Как дела?")
+            p.expect(edge).to_have_count(1)
+            assert svg.get_attribute("viewBox") == camera
+            say("Нарисуй круг")
+            p.expect(say("Нарисуй слева от круга квадрат")).to_contain_text("Круг 1, Круг 2")
+            assert svg.locator('[data-shape="square"]').count() == 1
+            page.reload()
+            p.expect(edge).to_have_count(1)
+            p.expect(first).to_be_visible()
             assert page.locator("aside").count() == 0
             p.expect(say("Запомни: личный маячок — PRIVATE-SMOKE-77Z")).to_contain_text("Сохранил")
             page.reload()
             p.expect(say("Что такое личный маячок?")).to_contain_text("PRIVATE-SMOKE-77Z")
-            p.expect(say("Нарисуй квадрат").get_by_role("img", name="Квадрат")).to_be_visible()
+            p.expect(square).to_be_visible()
+            syllogism = say("Все люди смертны. Сократ — человек. Следовательно, Сократ смертен.")
+            p.expect(syllogism).to_contain_text("Да, из посылок следует")
+            p.expect(svg.locator("[data-proof-node]")).to_have_count(2)
+            p.expect(svg.locator("[data-proof-rule]")).to_have_count(1)
+            open_analysis(syllogism)
+            p.expect(syllogism.get_by_text("Правило: Все люди смертны", exact=False)).to_be_visible()
+            p.expect(say("Нарисуй sequence для оплаты")).to_contain_text("Кто участвует?")
+            p.expect(say("Участвуют Клиент, API и База")).to_contain_text("Какое сообщение первое?")
+            p.expect(say("Клиент → API: запрос; API → База: читает")).to_contain_text("Добавил связей: 2")
+            p.expect(svg.locator("[data-participant]")).to_have_count(3)
+            p.expect(svg.locator("[data-message]")).to_have_count(2)
+            p.expect(say("Клиент → Кэш: запрос")).to_contain_text("известные стороны")
+            p.expect(svg.locator("[data-message]")).to_have_count(2)
+            p.expect(say("Нарисуй c-level")).to_contain_text("Какой уровень C4?")
+            p.expect(say("Второй уровень")).to_contain_text("Укажи «Название:")
+            p.expect(say("Название: Портал")).to_contain_text("Граница «Портал» задана")
+            p.expect(say("Элементы: Человек Клиент; контейнер API")).to_contain_text("Кто с кем связан")
+            p.expect(say("Клиент → API: открывает")).to_contain_text("Добавил связей: 1")
+            p.expect(svg.locator('[data-element="API"]')).to_be_visible()
+            p.expect(svg.locator('[data-relationship="открывает"]')).to_be_visible()
             p.expect(say("Найди в курсах трасса оборвалась").locator('[data-step="result"]').get_by_role("link")).to_have_attribute(
                 "href", "https://courses.digitable.life/post/ouroboros/00-overview/", timeout=20_000,
             )
@@ -133,7 +183,8 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             page.get_by_role("button", name="Свернуть всё").click()
             page.get_by_role("button", name="К рабочему виду").click()
             page.locator("#run-switch").select_option(circle_id)
-            p.expect(page.locator('#run-graph [data-step="result"]').get_by_role("img", name="Круг")).to_be_visible()
+            p.expect(first).to_be_visible()
+            p.expect(edge).to_have_count(1)
             for width, height in ((980, 600), (390, 844)):
                 page.set_viewport_size({"width": width, "height": height})
                 compose = send.bounding_box()
@@ -142,14 +193,14 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
                 assert compose and canvas and canvas["width"] == width
                 assert canvas["y"] + canvas["height"] <= compose["y"]
                 assert compose["y"] + compose["height"] <= height
-                graphic = page.locator('#run-graph [data-step="result"] svg').bounding_box()
+                graphic = first.locator("circle").bounding_box()
                 assert graphic and graphic["y"] >= canvas["y"]
                 assert graphic["y"] + graphic["height"] <= canvas["y"] + canvas["height"]
                 send.click(trial=True)
 
             another = browser.new_page()
             another.goto(url)
-            p.expect(another.locator("#counts")).to_contain_text("Заметок: 0")
+            p.expect(another.locator("#scene-graphic [data-object-id]")).to_have_count(0)
             p.expect(another.locator("#run-graph")).to_be_empty()
             assert not writes
             assert all(request.startswith(url) and "PRIVATE-SMOKE-77Z" not in request for request in requests)

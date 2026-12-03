@@ -40,6 +40,16 @@ let allExpanded = false;
 let textBranch = null;
 let openingCatalog = 0;
 let activeRun = null;
+const sceneModule = import("./workspace-scene.js");
+const sceneRenderer = import("./workspace-draw.js");
+const sceneSvg = $("scene-graphic");
+const boards = {
+  drawing: ["Холст", "Начни с фигуры", "Напиши «Нарисуй круг», затем «Нарисуй справа от круга квадрат» и «Соедини их»."],
+  proof: ["Граф доказательства", "Проверь вывод", "Все люди смертны. Сократ — человек. Следовательно, Сократ смертен."],
+  sequence: ["Sequence", "Опиши взаимодействие", "Начни с «Нарисуй sequence». Digit спросит участников и порядок сообщений."],
+  c4: ["Схема C4", "Опиши архитектуру", "Напиши «Нарисуй C4». Digit спросит уровень, границу и связи."],
+};
+let scene, board = "drawing", sceneBounds, camera, drawBoard;
 $("app").hidden = false;
 
 function restorePositions() {
@@ -693,30 +703,6 @@ function select(id) {
   }
 }
 
-function renderDrawing(drawing) {
-  if (!["circle", "square"].includes(drawing?.shape) || typeof drawing.filled !== "boolean") return null;
-  const square = drawing.shape === "square";
-  const namespace = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(namespace, "svg");
-  svg.setAttribute("viewBox", "0 0 128 128");
-  svg.setAttribute("width", "128");
-  svg.setAttribute("height", "128");
-  svg.setAttribute("role", "img");
-  const title = document.createElementNS(namespace, "title");
-  title.textContent = square ? "Квадрат" : drawing.filled ? "Круг" : "Окружность";
-  const shape = document.createElementNS(namespace, square ? "rect" : "circle");
-  const geometry = square ? { x: 16, y: 16, width: 96, height: 96 } : { cx: 64, cy: 64, r: 48 };
-  for (const [key, value] of Object.entries({ ...geometry, stroke: "#00858a", "stroke-width": 3,
-    fill: drawing.filled ? "#00e5e5" : "none" })) shape.setAttribute(key, value);
-  svg.append(title, shape);
-  const link = element("a", "Скачать SVG", "reply-source");
-  link.download = square ? "digit-square.svg" : drawing.filled ? "digit-circle.svg" : "digit-outline.svg";
-  link.href = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
-  const preview = element("div", "", "flow-artwork");
-  preview.append(svg, link);
-  return preview;
-}
-
 function referenceLink(reference) {
   if (!reference?.url?.startsWith("https://")) return null;
   const link = element("a", reference.label, "reply-source");
@@ -745,11 +731,12 @@ function languageReadings(grounding) {
 
 function renderRun(turn) {
   const flow = element("article", "", "run-flow");
-  const input = element("header", "", "flow-node flow-input");
-  input.dataset.step = "input";
-  input.append(element("span", "Запрос", "flow-kicker"), element("h2", turn.text));
-  const analysis = element("section", "", "flow-analysis");
-  analysis.append(element("h3", "Как Digit решил"));
+  flow.dataset.runId = turn.id;
+  const analysis = element("details", "", "flow-analysis");
+  const summary = element("summary", "Как Digit решил");
+  const snippet = Array.from(turn.text);
+  summary.append(element("small", `· ${snippet.slice(0, 76).join("")}${snippet.length > 76 ? "…" : ""}`));
+  analysis.append(summary);
   const recorded = turn.decision || [];
   const steps = recorded.filter(({ kind }) => kind !== "input" && kind !== "result");
   if (!steps.length && turn.grounding) steps.push({ kind: "language", title: turn.grounding.grammar, detail: turn.grounding.detail });
@@ -778,11 +765,18 @@ function renderRun(turn) {
     }
     analysis.append(list);
   } else analysis.append(element("p", "Для этого ответа шаги разбора не записаны.", "muted"));
-  const reply = element("section", "", "flow-node flow-answer");
+  if (turn.proofGraph) {
+    const certificate = element("div", "", "turn-options");
+    for (const path of [turn.proofGraph.support, turn.proofGraph.opposite].filter(Boolean)) {
+      certificate.append(element("p", `Посылка: ${path.initial.text} · ${path.initial.form}`));
+      for (const rule of path.arrows) certificate.append(element("p", `Правило: ${rule.text} · ${rule.form}`));
+    }
+    for (const unread of turn.proofGraph.unread) certificate.append(element("p", `Не разобрано: ${unread}`, "muted"));
+    analysis.append(certificate);
+  }
+  const reply = element("section", "", "flow-answer");
   reply.dataset.step = "result";
-  reply.append(element("h3", "Ответ Digit", "flow-kicker"), element("p", turn.reply));
-  const drawing = renderDrawing(turn.drawing);
-  if (drawing) reply.append(drawing);
+  reply.append(element("span", "Digit", "flow-kicker"), element("p", turn.reply));
   const actions = element("div", "", "turn-options");
   const status = element("p", "", "feedback");
   status.setAttribute("role", "status");
@@ -808,13 +802,13 @@ function renderRun(turn) {
     const link = referenceLink(reference);
     if (link) reply.append(link);
   }
-  flow.append(input, analysis, reply);
+  flow.append(analysis, reply);
   $("run-graph").replaceChildren(flow);
 }
 
 function updateRunSwitch() {
   const picker = $("run-switch");
-  const turns = graph.dialogue || [];
+  const turns = [...(graph.dialogue || []), ...(scene?.history || [])];
   const placeholder = element("option", "Результаты · " + turns.length);
   placeholder.value = "";
   placeholder.disabled = true;
@@ -828,34 +822,95 @@ function updateRunSwitch() {
 }
 
 function showKnowledge() {
-  activeRun = null;
-  workspace.dataset.view = "graph";
+  board = "knowledge";
   $("canvas-title").textContent = "Граф знаний";
-  $("run-graph").hidden = true;
   $("stage").hidden = false;
+  sceneSvg.setAttribute("hidden", "");
+  $("scene-empty").hidden = true;
+  $("export-scene").hidden = true;
   $("zoom-controls").hidden = false;
   $("counts").hidden = false;
-  $("run-switch").value = "";
   $("empty").hidden = nodes.size > 0;
+  $("scene-tabs").querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", "false"));
+  transform();
   viewport.scrollTop = 0;
+}
+
+function renderCamera() {
+  if (!camera) return;
+  sceneSvg.setAttribute("viewBox", `${camera.x} ${camera.y} ${camera.w} ${camera.h}`);
+  $("zoom-level").textContent = `${Math.round(viewport.clientWidth / camera.w * 100)}%`;
+}
+
+function fitBoard() {
+  if (!sceneBounds || !viewport.clientWidth || !viewport.clientHeight) return;
+  const { x, y, w, h } = sceneBounds;
+  const scale = Math.min(1.25, viewport.clientWidth / w, viewport.clientHeight / h);
+  const tw = viewport.clientWidth / scale, th = viewport.clientHeight / scale;
+  camera = { x: x + (w - tw) / 2, y: y + (h - th) / 2, w: tw, h: th };
+  renderCamera();
+}
+
+function resizeBoard() {
+  if (!camera || !viewport.clientWidth || !viewport.clientHeight) return;
+  const height = camera.w * viewport.clientHeight / viewport.clientWidth;
+  camera.y += (camera.h - height) / 2;
+  camera.h = height;
+  renderCamera();
+}
+
+function hasBoardContent(kind) {
+  return Boolean({ drawing: scene?.drawing.objects.length, sequence: scene?.sequence?.people.length,
+    c4: scene?.c4?.title, proof: scene?.proof }[kind]);
+}
+
+function showBoard(kind) {
+  if (!scene || !boards[kind]) return;
+  if (workspace.dataset.overview === "true") setOverview(false);
+  closeInspector();
+  board = kind;
+  const [title, empty, hint] = boards[kind];
+  $("canvas-title").textContent = title;
+  $("scene-empty-title").textContent = empty;
+  $("scene-empty-hint").textContent = hint;
+  $("stage").hidden = true;
+  $("empty").hidden = true;
+  $("counts").hidden = true;
+  sceneSvg.removeAttribute("hidden");
+  $("scene-empty").hidden = hasBoardContent(kind);
+  $("scene-tabs").querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.board === kind)));
+  sceneBounds = drawBoard(sceneSvg, scene, kind);
+  const downloadable = $("export-scene");
+  downloadable.hidden = !hasBoardContent(kind);
+  if (!downloadable.hidden) {
+    const copy = sceneSvg.cloneNode(true);
+    copy.removeAttribute("id");
+    const { x, y, w, h } = sceneBounds;
+    copy.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
+    copy.setAttribute("width", `${w}`);
+    copy.setAttribute("height", `${h}`);
+    copy.setAttribute("font-family", "system-ui, sans-serif");
+    downloadable.download = `digit-${kind}.svg`;
+    downloadable.href = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+  }
+  fitBoard();
 }
 
 function showRun(turn) {
   if (!turn) return;
   ++openingCatalog;
-  closeInspector();
-  if (workspace.dataset.overview === "true") setOverview(false);
   activeRun = turn.id;
-  workspace.dataset.view = "result";
-  $("canvas-title").textContent = "Результат на полотне";
-  $("stage").hidden = true;
-  $("zoom-controls").hidden = true;
-  $("empty").hidden = true;
-  $("counts").hidden = true;
+  if (turn.view && (board !== turn.view || turn.sceneRun)) showBoard(turn.view);
+  if (turn.proofGraph && scene?.proofRun === String(turn.id)) showBoard("proof");
   $("run-switch").value = String(turn.id);
   feedback($("graph-feedback"), "");
   renderRun(turn);
+  if (turn.view === board && !hasBoardContent(board) && scene.draft?.type === board) {
+    $("scene-empty-title").textContent = `Черновик · ${boards[board][0]}`;
+    $("scene-empty-hint").textContent = turn.reply;
+  }
   $("run-graph").hidden = false;
+  if (board !== "knowledge") resizeBoard();
   $("run-announcement").textContent = `Результат ${turn.id} на полотне: ${turn.reply}`;
   viewport.scrollTop = 0;
 }
@@ -868,12 +923,21 @@ function openGraphNode(id) {
   focusNode(node);
 }
 
-$("run-switch").addEventListener("change", (event) => showRun(graph.dialogue.find((turn) => String(turn.id) === event.target.value)));
+$("run-switch").addEventListener("change", (event) => showRun([...graph.dialogue, ...scene.history].find((turn) => String(turn.id) === event.target.value)));
+for (const item of $("scene-tabs").querySelectorAll("button")) {
+  item.addEventListener("click", () => showBoard(item.dataset.board));
+}
+window.addEventListener("resize", () => { if (board !== "knowledge") fitBoard(); });
 
 async function load(id = null, focus = false) {
   const initial = graph === undefined;
   graph = await api("graph");
-  if (initial) restorePositions();
+  if (initial) {
+    restorePositions();
+    const [{ sceneTransaction }, renderer] = await Promise.all([sceneModule, sceneRenderer]);
+    drawBoard = renderer.drawWorkspace;
+    ({ scene } = await sceneTransaction(graph.layout_id));
+  }
   $("counts").textContent = "Заметок: " + graph.notes.length + " · MCP: " + graph.mcp.length;
   const counts = Object.fromEntries((graph.catalog_groups || []).map((group) => [group.group, group.count]));
   const corpus = graph.course_corpus?.documents || 0;
@@ -884,10 +948,13 @@ async function load(id = null, focus = false) {
   build();
   draw();
   updateRunSwitch();
-  $("empty").hidden = activeRun !== null || nodes.size > 0;
+  $("empty").hidden = board !== "knowledge" || nodes.size > 0;
   if (initial) {
-    fit();
-    if (location.hash !== "#graph") showRun(graph.dialogue?.at(-1));
+    if (location.hash !== "#graph") {
+      showBoard(scene.lastView || "drawing");
+      const last = [...(graph.dialogue || []), ...scene.history].find((turn) => String(turn.id) === scene.lastRunId);
+      showRun(last || scene.history.at(-1) || graph.dialogue?.at(-1));
+    }
   }
   if (id && nodes.has(id)) {
     showKnowledge();
@@ -897,7 +964,13 @@ async function load(id = null, focus = false) {
 }
 
 viewport.addEventListener("pointerdown", (event) => {
-  if (activeRun !== null || event.button !== 0 || event.target.closest("#empty")) return;
+  if (event.button !== 0 || event.target.closest("#empty, #zoom-controls")) return;
+  if (board !== "knowledge") {
+    if (!camera) return;
+    drag = { scene: true, pointer: event.pointerId, startX: event.clientX, startY: event.clientY, x: camera.x, y: camera.y };
+    viewport.setPointerCapture(event.pointerId);
+    return;
+  }
   const id = event.target.closest(".node")?.dataset.id;
   if (!id && inspector.open) closeInspector();
   const target = id ? nodes.get(id) : view;
@@ -912,6 +985,13 @@ viewport.addEventListener("pointermove", (event) => {
   const dy = event.clientY - drag.startY;
   if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
   drag.moved = true;
+  if (drag.scene) {
+    const unit = camera.w / viewport.clientWidth;
+    camera.x = drag.x - dx * unit;
+    camera.y = drag.y - dy * unit;
+    renderCamera();
+    return;
+  }
   const scale = drag.id ? view.scale : 1;
   drag.target.x = drag.x + dx / scale;
   drag.target.y = drag.y + dy / scale;
@@ -929,14 +1009,24 @@ function endDrag(event) {
 viewport.addEventListener("pointerup", endDrag);
 viewport.addEventListener("pointercancel", endDrag);
 viewport.addEventListener("wheel", (event) => {
-  if (activeRun !== null) return;
   event.preventDefault();
   const rect = viewport.getBoundingClientRect();
-  zoom(event.deltaY < 0 ? 1.12 : 1 / 1.12, event.clientX - rect.x, event.clientY - rect.y);
+  zoomWorkspace(event.deltaY < 0 ? 1.12 : 1 / 1.12, event.clientX - rect.x, event.clientY - rect.y);
 }, { passive: false });
-$("zoom-in").addEventListener("click", () => zoom(1.2));
-$("zoom-out").addEventListener("click", () => zoom(1 / 1.2));
-$("fit").addEventListener("click", fit);
+function zoomWorkspace(factor, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+  if (board === "knowledge") return zoom(factor, x, y);
+  if (!camera || !viewport.clientWidth || !viewport.clientHeight) return;
+  const newWidth = Math.max(viewport.clientWidth / 4, Math.min(viewport.clientWidth * 14, camera.w / factor));
+  const newHeight = newWidth * camera.h / camera.w;
+  camera.x += (camera.w - newWidth) * x / viewport.clientWidth;
+  camera.y += (camera.h - newHeight) * y / viewport.clientHeight;
+  camera.w = newWidth;
+  camera.h = newHeight;
+  renderCamera();
+}
+$("zoom-in").addEventListener("click", () => zoomWorkspace(1.2));
+$("zoom-out").addEventListener("click", () => zoomWorkspace(1 / 1.2));
+$("fit").addEventListener("click", () => board === "knowledge" ? fit() : fitBoard());
 function setOverview(overview) {
   if (overview) showKnowledge();
   workspace.dataset.overview = String(overview);
@@ -949,12 +1039,12 @@ function setOverview(overview) {
     draw();
   }
   history.replaceState(null, "", overview ? "#graph" : location.pathname);
-  requestAnimationFrame(() => { if (activeRun === null) fit(); });
+  requestAnimationFrame(() => { if (board === "knowledge") fit(); });
 }
 $("graph-overview").addEventListener("click", () => {
   const overview = workspace.dataset.overview !== "true";
   setOverview(overview);
-  if (!overview) showRun(graph.dialogue?.at(-1));
+  if (!overview) showBoard(scene?.lastView || "drawing");
 });
 $("expand-all").addEventListener("click", async () => {
   const control = $("expand-all");
@@ -1018,21 +1108,49 @@ $("message").addEventListener("keydown", (event) => {
 });
 
 reportAction($("dialogue-form"), async (fields, status) => {
-  const turn = await api("dialogue", { text: fields.text });
+  await submitWorkspace(fields.text);
   if ($("message").value === fields.text) $("message").value = "";
-  await load();
-  showRun(turn);
   feedback(status, "");
   if (!$("dialogue-panel").hidden && matchMedia("(pointer: fine)").matches) $("message").focus({ preventScroll: true });
 });
-window.digitLiveVoice?.connect(async (text) => {
-  const turn = await api("dialogue", { text, voice: true });
-  if (!["confirm-voice", "voice-fragment"].includes(turn.status)) {
-    await load();
-    showRun(turn);
+
+async function submitWorkspace(text, voice = false) {
+  await initialized;
+  if (!scene) throw new Error("Холст не открыт.");
+  const { isSceneCommand, executeScene, sceneTransaction, sceneTurn } = await sceneModule;
+  if (isSceneCommand(text, scene, board)) {
+    const grounding = await window.digitBrowser?.inspect(text);
+    const next = await sceneTransaction(graph.layout_id, (draft) => {
+      const result = executeScene(draft, text, grounding, board);
+      if (!result) return null;
+      draft.lastView = result.view;
+      return sceneTurn(draft, result, text, grounding);
+    });
+    if (next.result) {
+      scene = next.scene;
+      updateRunSwitch();
+      showRun(next.result);
+      return next.result;
+    }
   }
+  const turn = await api("dialogue", { text, voice });
+  if (["confirm-voice", "voice-fragment"].includes(turn.status)) return turn;
+  const next = await sceneTransaction(graph.layout_id, (draft) => {
+    draft.lastRunId = String(turn.id);
+    if (turn.proofGraph) {
+      draft.proof = turn.proofGraph;
+      draft.proofRun = String(turn.id);
+      draft.lastView = "proof";
+    }
+    return true;
+  });
+  scene = next.scene;
+  await load();
+  showRun(turn);
   return turn;
-});
+}
+
+window.digitLiveVoice?.connect((text) => submitWorkspace(text, true));
 
 reportAction($("text-form"), async (fields, status) => {
   const note = await api("remember", { text: fields.text, source: fields.source.trim() || "Заметка с полотна" });
@@ -1060,7 +1178,7 @@ reportAction($("mcp-form"), async (fields, status) => {
   await load("server:" + server.id, true);
   feedback(status, "Подключено инструментов: " + server.catalog.length);
 });
-load().then(() => {
+const initialized = load().then(() => {
   if (location.hash === "#graph") setOverview(true);
 }).catch((error) => feedback($("dialogue-form").querySelector(".feedback"), error.message, true));
 })();

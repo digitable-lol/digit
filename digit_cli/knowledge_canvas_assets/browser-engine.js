@@ -151,43 +151,66 @@
   const operators = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b };
   const absolute = (card) => new URL(card.url).pathname;
 
-  async function infer(assertion) {
+  async function infer(assertion, premises = null) {
+    assertion = assertion.trim().replace(/[.!?]+$/u, "");
     const parse = (form) => form.replace(/^\[\d+\]\s+/u, "");
     const atom = /^(не )?([а-яё-]+)\(([а-яё-]+)\)$/iu;
     const rule = /^все ([a-z]): если (не )?([а-яё-]+)\(\1\), то (не )?([а-яё-]+)\(\1\)$/iu;
     const sentences = (await read(assertion)).sentences;
-    const status = (reply, options = []) => ({ status: "inference", reply, options, understood: ["Проверка по графу · Flang"] });
-    const goal = sentences.length === 1 && sentences[0].status === "read" && parse(sentences[0].forms[0] || "").match(atom);
+    const status = (reply, options = [], proofGraph = null) => ({ status: "inference", reply, options, proofGraph, understood: ["Проверка по графу · Flang"] });
+    const goal = sentences.length === 1 && sentences[0].status === "read" && sentences[0].forms.length === 1 && parse(sentences[0].forms[0]).match(atom);
     if (!goal) return status("Flang пока не смог разобрать это как утверждение об одном объекте.");
-    const accepted = new Map(), rules = [];
-    for (const note of await notes()) {
+    const accepted = new Map(), rules = [], unread = [];
+    const inputs = premises ? [{ body: premises, source: "Текущая реплика", flang: await read(premises) }] : await notes();
+    for (const note of inputs) {
       if (note.body.includes("?")) continue;
       for (const sentence of note.flang?.sentences || []) {
-        if (sentence.status !== "read" || sentence.forms.length !== 1) continue;
+        if (sentence.status !== "read" || sentence.forms.length !== 1) {
+          if (premises) unread.push(sentence.text);
+          continue;
+        }
         const form = parse(sentence.forms[0]);
-        const source = { label: `Источник: ${note.source}`, node: `note:${note.id}` };
+        const source = note.id ? { label: `Источник: ${note.source}`, node: `note:${note.id}` } : null;
+        const premise = { form, source, text: sentence.text || form };
         const one = form.match(atom), arrow = form.match(rule);
-        if (one?.[3] === goal[3]) accepted.set((one[1] || "") + one[2], [source]);
-        if (arrow) rules.push([(arrow[2] || "") + arrow[3], (arrow[4] || "") + arrow[5], source]);
+        if (one?.[3] === goal[3]) accepted.set((one[1] || "") + one[2], { initial: premise, arrows: [] });
+        if (arrow) rules.push([(arrow[2] || "") + arrow[3], (arrow[4] || "") + arrow[5], premise]);
+        if (premises && !one && !arrow) unread.push(sentence.text);
       }
     }
     for (let count = 0; count <= rules.length; count += 1) {
       let grew = false;
-      for (const [from, to, source] of rules) {
+      for (const [from, to, assumption] of rules) {
         if (accepted.has(from) && !accepted.has(to)) {
-          accepted.set(to, [...accepted.get(from), source]);
+          const prior = accepted.get(from);
+          accepted.set(to, { initial: prior.initial, arrows: [...prior.arrows, { ...assumption, from, to }] });
           grew = true;
         }
       }
       if (!grew) break;
     }
-    const support = accepted.get((goal[1] || "") + goal[2]), opposite = accepted.get((goal[1] ? "" : "не ") + goal[2]);
-    const sources = [...new Map([...(support || []), ...(opposite || [])].map((item) => [item.node, item])).values()];
-    return status(support && opposite ? "Посылки противоречат друг другу." : support ? `Да, из записей следует: «${assertion}».`
-      : opposite ? "Записи подтверждают обратное." : "Из сохранённых посылок это не следует.", sources);
+    const negate = (term) => term.startsWith("не ") ? term.slice(3) : "не " + term;
+    const predicate = (goal[1] || "") + goal[2];
+    let support = accepted.get(predicate), opposite = accepted.get(negate(predicate));
+    const winning = support || opposite;
+    if (winning && !(support && opposite)) {
+      const contested = [winning.initial.form.split("(")[0], ...winning.arrows.map(({ to }) => to)]
+        .find((term) => accepted.has(negate(term)));
+      if (contested) {
+        support = winning;
+        opposite = accepted.get(negate(contested));
+      }
+    }
+    const sources = [...new Map([support, opposite].filter(Boolean).flatMap(({ initial, arrows }) => [initial, ...arrows])
+      .map(({ source }) => source).filter(Boolean).map((item) => [item.node, item])).values()];
+    const complete = support && opposite ? "conflict" : support ? "proven" : opposite ? "opposite" : "unproven";
+    return status(support && opposite ? "Посылки противоречат друг другу." : support ? `Да, из ${premises ? "посылок" : "записей"} следует: «${assertion}».`
+      : opposite ? "Посылки подтверждают обратное." : "Из разобранных посылок это не следует.", sources, {
+      verdict: complete, assertion, subject: goal[3], support: support || null, opposite: opposite || null, unread,
+    });
   }
 
-  async function answer(text, d, voice) {
+  async function languageEvidence(text, d) {
     let grounding, definitions = [];
     if (/[а-яё]/iu.test(text) && window.Az) try {
       const { inspectUtterance } = await import("./utterance-evidence.js");
@@ -201,6 +224,11 @@
       console.warn("Digit: unavailable language evidence", error);
       grounding = { grammar: "Разбор сейчас недоступен", tokens: [] };
     }
+    return { grounding, definitions };
+  }
+
+  async function answer(text, d, voice) {
+    const { grounding, definitions } = await languageEvidence(text, d);
     const trail = [];
     const { socialTurn, unfinishedVoice } = await localDialogue();
     const social = socialTurn(text, grounding);
@@ -217,8 +245,9 @@
       reply: "Не понял вопрос целиком. Нашёл только эти связанные заметки:", options: candidates };
     const { proof, ...reply } = result;
     const decision = [{ kind: "input", title: text, detail: voice ? "Распознанная реплика с микрофона." : "Введённый текст." },
-      { kind: "language", title: grounding?.grammar || "Без разбора Flang",
-        detail: [grounding?.detail, grounding ? "Разбор даёт языковые признаки, но сам не выбирает ответ." : "Языковых признаков для этой реплики нет."].filter(Boolean).join(" · ") }];
+      { kind: "language", title: result.proofGraph ? "Посылки и цель проверены отдельно" : grounding?.grammar || "Без разбора Flang",
+        detail: result.proofGraph ? "Цепочка взята из логических форм отдельных предложений Flang, а не из общего разбора всей реплики."
+          : [grounding?.detail, grounding ? "Разбор даёт языковые признаки, но сам не выбирает ответ." : "Языковых признаков для этой реплики нет."].filter(Boolean).join(" · ") }];
     if (!trail.length) decision.push({ kind: "intent", title: social?.understood.join(" · ") || "Нет однозначного действия",
       detail: social ? "Сработало правило речевого контакта: по словам и их леммам, независимо от полноты синтаксического дерева."
         : "Ни одно правило диалога или навыка не выбрало действие." });
@@ -234,6 +263,15 @@
     const q = key(text).replace(/^а /, "");
     if (voice && /^запомни(?:[ :：]|$)/u.test(q)) {
       return { status: "confirm-voice", reply: "Чтобы сохранить запись, проверь текст и нажми «Отправить»." };
+    }
+    const syllogism = text.trim().replace(/^силлогизм\s*:\s*/iu, "").match(/^([\s\S]+?[.;])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)$/iu);
+    if (syllogism) {
+      trace.push({ kind: "intent", title: "Проверить силлогизм", detail: "До вывода — посылки текущей реплики; сохранённая база не смешивается с ними." });
+      return infer(syllogism[2], syllogism[1]);
+    }
+    if (/^силлогизм(?:[ :：]|$)/u.test(q)) {
+      trace.push({ kind: "check", title: "Нужны посылки и вывод", detail: "Раздели посылки точками и начни вывод словом «Следовательно»." });
+      return { status: "clarify", reply: "Напиши, например: «Все люди смертны. Сократ — человек. Следовательно, Сократ смертен»." };
     }
     const routes = [
       ["Запись в память", /^запомни\s*[:：]\s*([\s\S]+)$/iu, async ([, value]) => {
@@ -358,5 +396,5 @@
     }
   }
 
-  window.digitBrowser = { request };
+  window.digitBrowser = { request, inspect: async (text) => (await languageEvidence(text, await data)).grounding };
 })();
