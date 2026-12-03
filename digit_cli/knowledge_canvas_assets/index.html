@@ -22,26 +22,20 @@
     <div class="top-meta"><span class="local"><i></i> Локальный режим</span><!-- browser-links --></div>
   </header>
   <main class="workspace">
-    <aside class="inputs" aria-label="Ввод для Digit">
-      <header class="panel-head"><h2>Работа с Digit</h2></header>
+    <section class="composer" aria-label="Ввод для Digit">
+      <div class="composer-meta">
       <nav class="tabs" aria-label="Режим ввода">
-        <button id="dialogue-tab" type="button" aria-pressed="true" aria-controls="dialogue-panel">Диалог</button>
+        <button id="dialogue-tab" type="button" aria-pressed="true" aria-controls="dialogue-panel">Запрос</button>
         <button id="text-tab" type="button" aria-pressed="false" aria-controls="text-form">Текст</button>
         <button id="definition-tab" type="button" aria-pressed="false" aria-controls="definition-form">Понятие</button>
         <button id="mcp-tab" type="button" aria-pressed="false" aria-controls="mcp-form">MCP</button>
       </nav>
-      <section id="dialogue-panel" aria-label="Диалог">
-        <div id="dialogue-history" role="log" aria-live="polite"></div>
-        <div id="dialogue-empty">
-          <img class="assistant-symbol" src="./digitable-logo.png" alt="" width="30" height="30">
-          <h3>Напиши Digit</h3>
-          <p>Поздоровайся, передай ссылку или вызови сохранённый навык.</p>
-          <button type="button" id="greeting-example">Привет, как дела?</button>
-        </div>
-        <div class="dialogue-dock">
+      <footer class="version" aria-label="Версия Digit">Digit <span id="digit-version">__DIGIT_VERSION__</span></footer>
+      </div>
+      <section id="dialogue-panel" aria-label="Запрос">
         <form id="dialogue-form">
-          <label for="message">Сообщение</label>
-          <textarea id="message" name="text" rows="2" maxlength="1200" placeholder="Например: Верно ли, что Земля — планета?" required></textarea>
+          <label class="sr-only" for="message">Сообщение</label>
+          <textarea id="message" name="text" rows="1" maxlength="1200" placeholder="Например: Нарисуй круг" required></textarea>
           <button class="primary" type="submit">Отправить</button>
           <p class="feedback" aria-live="polite"></p>
         </form>
@@ -60,7 +54,6 @@
           <p id="live-voice-status" class="feedback" role="status">Микрофон выключен. Голос обрабатывается в браузере.</p>
           <p id="live-captions" class="muted" aria-label="Живые субтитры"></p>
         </section>
-        </div>
       </section>
       <form id="text-form" hidden>
         <label for="source">Источник</label>
@@ -91,46 +84,45 @@
         <p class="muted">Streamable HTTP. Digit прочитает список инструментов и их схемы.</p>
         <p class="feedback" aria-live="polite"></p>
       </form>
-      <footer class="sidebar-footer" aria-label="Версия Digit"><span>Digit</span> <span id="digit-version">__DIGIT_VERSION__</span></footer>
-    </aside>
+    </section>
     <section class="canvas" aria-label="Полотно графа">
       <header class="canvas-head">
         <h1 id="canvas-title">Граф знаний</h1>
         <div class="canvas-actions">
           <span id="counts" class="muted" aria-live="polite"></span>
-          <button id="exit-decision" type="button" hidden>К графу знаний</button>
+          <select id="run-switch" aria-label="Открыть результат" hidden></select>
           <button id="expand-all" type="button" aria-pressed="false" hidden>Раскрыть всё</button>
           <button id="graph-overview" type="button" aria-pressed="false">Весь граф</button>
         </div>
       </header>
       <p id="graph-summary" class="muted" hidden></p>
-      <p id="decision-summary" class="muted" hidden>Выбери шаг: в инспекторе видны признаки, контекст, источник и итог.</p>
       <p id="graph-feedback" class="feedback" role="status"></p>
-      <div id="viewport" aria-label="Узлы. Выберите узел, чтобы увидеть подробности.">
+      <p id="run-announcement" class="sr-only" role="status"></p>
+      <div id="viewport" aria-label="Полотно">
         <div id="stage">
           <svg id="edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-            <defs><marker id="decision-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M 0 0 L 6 3 L 0 6 Z"/></marker></defs>
             <g id="edge-lines"></g>
           </svg>
           <div id="nodes"></div>
         </div>
+        <div id="run-graph" role="region" aria-label="Разбор и результат" hidden></div>
         <div id="empty" hidden>
           <strong>Начни с источника</strong>
           <p>Добавь текст, чтобы увидеть его разбор в графе.</p>
           <button id="add-first" type="button">Добавить текст</button>
         </div>
       </div>
-      <div class="zoom" aria-label="Масштаб полотна">
+      <div class="zoom" id="zoom-controls" aria-label="Масштаб полотна">
         <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
         <span id="zoom-level">100%</span>
         <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
         <button id="fit" type="button">Вместить</button>
       </div>
     </section>
-    <aside id="inspector" class="inspector" aria-label="Подробности узла">
-      <header class="panel-head"><h2>Инспектор</h2><button id="close-inspector" type="button" aria-label="Закрыть инспектор" hidden>×</button></header>
-      <div id="details"><p class="muted">Выбери узел на полотне. Здесь появятся текст источника, разбор предложения или схема инструмента.</p></div>
-    </aside>
+    <dialog id="inspector" class="inspector" aria-label="Подробности узла">
+      <header class="panel-head"><h2>Подробности узла</h2><button id="close-inspector" type="button" aria-label="Закрыть подробности">×</button></header>
+      <div id="details"></div>
+    </dialog>
   </main>
   </div>
 </body>

@@ -30,7 +30,7 @@ def test_full_graph_surfaces_courses_and_downloads_a_true_square(tmp_path):
             page.goto(origin)
             page.get_by_label("Сообщение", exact=True).fill("Что такое техническое письмо?")
             page.get_by_role("button", name="Отправить").click()
-            sourced = page.locator(".turn").last
+            sourced = page.locator('#run-graph [data-step="result"]')
             playwright.expect(sourced).to_contain_text("Инженерные документы: ADR, RFC и README.")
             playwright.expect(sourced.get_by_role("link", name="Источник: Digitable Courses")).to_have_attribute(
                 "href", "https://courses.digitable.life/post/writing/00-overview/",

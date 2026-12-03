@@ -52,7 +52,8 @@ def test_vosk_streams_partials_and_new_speech_cancels_the_previous_answer():
                 page.goto(origin)
                 page.get_by_role("button", name="Начать голосовой разговор").click()
                 pw.expect(page.get_by_role("img", name="Квадрат")).to_be_visible(timeout=55_000)
-                pw.expect(page.locator("#dialogue-history .turn")).to_have_count(2, timeout=15_000)
+                pw.expect(page.locator("#run-switch option:not([disabled])")).to_have_count(2, timeout=15_000)
+                pw.expect(page.locator('#run-graph [data-step="result"]')).to_contain_text("земля", ignore_case=True)
                 events = page.evaluate("voiceEvents")
                 assert events[0][0] == "partial", events
                 first = next(i for i, event in enumerate(events) if event == ["Milena", "Вот квадрат."])

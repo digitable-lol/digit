@@ -134,9 +134,7 @@ def build_browser(
         ).replace('<script src="./canvas.js" defer></script>',
                   '<script src="./live-voice.js" defer></script>\n  <script src="./canvas.js" defer></script>')
     markup = markup.replace('Локальный режим', 'Демо · данные в браузере').replace(
-        '<button id="mcp-tab"', '<button id="mcp-tab" hidden').replace(
-        'Поздоровайся, передай ссылку или вызови сохранённый навык.',
-        'Введи русскую фразу и открой её языковой разбор. Можно сохранять понятия и искать по Courses. ОС и MCP — только локально.',
+        '<button id="mcp-tab"', '<button id="mcp-tab" hidden',
     ).replace('<!-- browser-links -->',
               '<a class="local" href="./morphology/NOTICE.txt">Источники словаря</a>\n'
               '    <a class="local" href="../">О Digit</a>', 1)

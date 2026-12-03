@@ -39,12 +39,12 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             def say(text):
                 page.get_by_label("Сообщение", exact=True).fill(text)
                 page.get_by_role("button", name="Отправить").click()
-                result = page.locator(".turn").last
+                result = page.locator("#run-graph")
                 p.expect(result).to_contain_text(text)
+                p.expect(result).to_be_visible()
                 return result
 
-            # A fresh conversation has a taller welcome card and must keep the
-            # controls reachable before the first turn, including with voice enabled.
+            # The dock must stay usable before the first execution, with voice enabled.
             send = page.get_by_role("button", name="Отправить", exact=True)
             send.click(trial=True)
             live = page.locator("#live-microphone")
@@ -58,43 +58,36 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(say("привет")).to_contain_text("Чем помочь?")
             state = say("как дела?")
             p.expect(state).to_contain_text("Я на связи.")
-            state.get_by_role("button", name="Как Digit решил").click()
-            p.expect(page.locator("#canvas-title")).to_have_text("Как Digit решил")
-            assert page.locator("#nodes [data-kind=decision]").count() == 4
-            assert page.locator("#edge-lines path.decision-edge").count() == 3
-            p.expect(page.locator('#nodes [data-step="intent"]')).to_contain_text("Вопрос о состоянии")
-            page.locator('#nodes [data-step="language"]').click()
-            p.expect(page.locator("#details")).to_contain_text("Предложение не разобрано")
-            p.expect(page.locator("#details")).to_contain_text("дела → дело")
-            page.get_by_role("button", name="К графу знаний").click()
-            p.expect(page.locator("#canvas-title")).to_have_text("Граф знаний")
+            p.expect(state.get_by_role("heading", name="Как Digit решил")).to_be_visible()
+            p.expect(state.locator('[data-step="intent"]')).to_contain_text("Вопрос о состоянии")
+            language = state.locator('[data-step="language"]')
+            p.expect(language).to_contain_text("Предложение не разобрано")
+            language.locator("summary").click()
+            p.expect(language.get_by_text("дела → дело", exact=False)).to_be_visible()
+            p.expect(page.locator("#inspector")).to_be_hidden()
 
             p.expect(say("Какие бывают категории?")).to_contain_text("Ты про категории в математике")
             p.expect(say("Что такое теория категорий?")).to_contain_text("Теория категорий изучает объекты и морфизмы")
             follow = say("А какие бывают категории?")
             p.expect(follow).to_contain_text("Set — множества и функции")
-            follow.get_by_role("button", name="Как Digit решил").click()
-            page.locator('#nodes [data-step="context"]').click()
-            p.expect(page.locator("#details")).to_contain_text("Что такое теория категорий?")
-            page.get_by_role("button", name="Следующий шаг").click()
-            p.expect(page.locator("#details")).to_contain_text("Восемь категорий")
-            p.expect(page.locator("#details")).to_contain_text("| Set | множества | функции |")
-            p.expect(page.locator("#details a")).to_have_attribute("href", "https://courses.digitable.life/post/mathematics/09-category-theory-basics/")
-            page.get_by_role("button", name="К графу знаний").click()
+            context = follow.locator('[data-step="context"]')
+            context.locator("summary").click()
+            p.expect(context).to_contain_text("Что такое теория категорий?")
+            source = follow.locator('[data-step="source"]')
+            source.locator("summary").click()
+            p.expect(source).to_contain_text("Восемь категорий")
+            p.expect(source.locator("pre")).to_contain_text("| Set | множества | функции |")
+            p.expect(source.locator("a")).to_have_attribute("href", "https://courses.digitable.life/post/mathematics/09-category-theory-basics/")
             p.expect(say("Определение категории?")).to_contain_text("Композиция ассоциативна")
             p.expect(say("Что такое теория?")).to_contain_text("согласованная система объяснений")
             p.expect(say("Кто такой Тьюринг?")).to_contain_text("Алан Тьюринг — математик")
             p.expect(say("Что такое математика?")).to_contain_text("Математика изучает числа")
             p.expect(say("Определение категории?")).to_contain_text("Ты про категории в математике")
             not_found = say("Что такое зымбробрик?")
-            not_found.get_by_role("button", name="Как Digit решил").click()
-            p.expect(page.locator('#nodes [data-step="check"]')).to_contain_text("Прямое определение не найдено")
-            assert page.locator('#nodes [data-step="source"]').count() == 0
-            page.get_by_role("button", name="К графу знаний").click()
+            p.expect(not_found.locator('[data-step="check"]')).to_contain_text("Прямое определение не найдено")
+            assert not_found.locator('[data-step="source"]').count() == 0
             page.reload()
-            page.locator(".turn").last.get_by_role("button", name="Как Digit решил").click()
-            p.expect(page.locator('#nodes [data-step="result"]')).to_contain_text("Уточнение или отказ")
-            page.get_by_role("button", name="К графу знаний").click()
+            p.expect(page.locator('#run-graph [data-step="result"]')).to_contain_text("Для «зымбробрик» пока нет подтверждённого ответа")
             for prompt in ("кто такой тем лит", "кто такой тим лит", "кто такой тим ли да"):
                 hit = say(prompt)
                 p.expect(hit).to_contain_text("Тимлид — лидер инженерной команды")
@@ -114,35 +107,50 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             unknown = say("Взбумпф")
             unknown.get_by_text("Языковой разбор · Flang").click()
             p.expect(unknown).to_contain_text("нет словарного чтения")
-            p.expect(say("Нарисуй круг").get_by_role("img", name="Круг")).to_be_visible()
+            circle = say("Нарисуй круг")
+            circle_id = page.locator("#run-switch").input_value()
+            answer = circle.locator('[data-step="result"]')
+            p.expect(answer.get_by_role("img", name="Круг").locator("circle")).to_be_visible()
+            p.expect(circle.locator('[data-step="intent"]')).to_contain_text("Генерация SVG")
+            assert answer.bounding_box()["y"] > circle.get_by_role("heading", name="Как Digit решил").bounding_box()["y"]
+            assert page.locator("aside").count() == 0
             p.expect(say("Запомни: личный маячок — PRIVATE-SMOKE-77Z")).to_contain_text("Сохранил")
             page.reload()
             p.expect(say("Что такое личный маячок?")).to_contain_text("PRIVATE-SMOKE-77Z")
             p.expect(say("Нарисуй квадрат").get_by_role("img", name="Квадрат")).to_be_visible()
-            p.expect(say("Найди в курсах трасса оборвалась").get_by_role("link")).to_have_attribute(
+            p.expect(say("Найди в курсах трасса оборвалась").locator('[data-step="result"]').get_by_role("link")).to_have_attribute(
                 "href", "https://courses.digitable.life/post/ouroboros/00-overview/", timeout=20_000,
             )
             page.get_by_role("button", name="Текст", exact=True).click()
             page.get_by_label("Русский текст").fill("Все люди смертны. Сократ — человек.")
             page.get_by_role("button", name="Разобрать и сохранить").click()
             p.expect(page.get_by_text("Заметка сохранена. Разобрано предложений: 2 из 2.")).to_be_visible()
-            page.get_by_role("button", name="Диалог", exact=True).click()
+            page.get_by_role("button", name="Запрос", exact=True).click()
             p.expect(say("Верно ли, что Сократ смертен?")).to_contain_text("Да, из записей следует")
             page.get_by_role("button", name="Весь граф").click()
             page.get_by_role("button", name="Раскрыть всё").click()
             p.expect(page.locator("#graph-feedback")).to_contain_text("Развёрнуто 1906 записей")
             page.get_by_role("button", name="Свернуть всё").click()
             page.get_by_role("button", name="К рабочему виду").click()
-            compose = send.bounding_box()
-            version = page.locator("#digit-version").bounding_box()
-            assert compose and version
-            assert compose["y"] + compose["height"] <= version["y"]
-            assert version["y"] + version["height"] <= 600
+            page.locator("#run-switch").select_option(circle_id)
+            p.expect(page.locator('#run-graph [data-step="result"]').get_by_role("img", name="Круг")).to_be_visible()
+            for width, height in ((980, 600), (390, 844)):
+                page.set_viewport_size({"width": width, "height": height})
+                compose = send.bounding_box()
+                canvas = page.locator("#viewport").bounding_box()
+                p.expect(page.locator("#digit-version")).to_be_visible()
+                assert compose and canvas and canvas["width"] == width
+                assert canvas["y"] + canvas["height"] <= compose["y"]
+                assert compose["y"] + compose["height"] <= height
+                graphic = page.locator('#run-graph [data-step="result"] svg').bounding_box()
+                assert graphic and graphic["y"] >= canvas["y"]
+                assert graphic["y"] + graphic["height"] <= canvas["y"] + canvas["height"]
+                send.click(trial=True)
 
             another = browser.new_page()
             another.goto(url)
             p.expect(another.locator("#counts")).to_contain_text("Заметок: 0")
-            p.expect(another.locator("#dialogue-history")).to_be_empty()
+            p.expect(another.locator("#run-graph")).to_be_empty()
             assert not writes
             assert all(request.startswith(url) and "PRIVATE-SMOKE-77Z" not in request for request in requests)
             assert not any(request.removeprefix(url).startswith(("voice/", "live-capture.js")) for request in requests)

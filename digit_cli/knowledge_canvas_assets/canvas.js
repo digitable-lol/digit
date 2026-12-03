@@ -7,7 +7,6 @@ if (document.body.dataset.mode !== "server" && !browserMode) return;
 const $ = (id) => document.getElementById(id);
 const workspace = document.querySelector(".workspace");
 const inspector = $("inspector");
-const medium = matchMedia("(min-width: 651px) and (max-width: 1140px)");
 const token = document.querySelector("meta[name=digit-canvas-token]")?.content;
 const viewport = $("viewport");
 const stage = $("stage");
@@ -17,7 +16,6 @@ const labels = {
   server: "MCP-сервер", tool: "Инструмент", run: "Запуск", "mcp-run": "Вызов MCP",
   "catalog-group": "Каталог", "catalog-entry": "Справочник", "catalog-section": "Раздел", "catalog-preview": "Справочник",
   "course-evidence": "Полный текст",
-  decision: "Шаг решения",
 };
 const decisionLabels = { input: "Реплика", language: "Языковой разбор", intent: "Намерение",
   context: "Контекст", check: "Проверка", source: "Основание", result: "Результат" };
@@ -41,7 +39,7 @@ let fullCatalog = null;
 let allExpanded = false;
 let textBranch = null;
 let openingCatalog = 0;
-let activeDecision = null;
+let activeRun = null;
 $("app").hidden = false;
 
 function restorePositions() {
@@ -54,7 +52,6 @@ function restorePositions() {
 }
 
 function rememberPosition(node) {
-  if (node.kind === "decision") return;
   positions.set(node.id, { x: node.x, y: node.y });
   try {
     localStorage.setItem("digit-canvas:" + graph.layout_id, JSON.stringify([...positions]));
@@ -93,18 +90,6 @@ function build() {
     nodes.set(id, { id, kind, title, entry, ...position });
   }
   const edge = (from, to) => edges.push({ from, to });
-  if (activeDecision) {
-    const steps = activeDecision.turn.decision;
-    const columns = Math.min(3, Math.max(1, Math.floor((viewport.clientWidth - 36) / 230)));
-    for (const [index, step] of steps.entries()) {
-      const row = Math.floor(index / columns);
-      const column = row % 2 ? columns - 1 - index % columns : index % columns;
-      add(`decision:${index}`, "decision", step.title, { ...step, index }, column * 242, row * 104);
-      if (index) edge(`decision:${index - 1}`, `decision:${index}`);
-    }
-    workspace.style.setProperty("--decision-height", `${steps.length * 104 + 56}px`);
-    return;
-  }
   const facts = new Map();
   let noteY = 0;
   for (const note of graph.notes) {
@@ -254,17 +239,7 @@ function drawEdges() {
     const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
     line.dataset.from = from;
     line.dataset.to = to;
-    if (a.kind === "decision") {
-      line.classList.add("decision-edge");
-      line.setAttribute("marker-end", "url(#decision-arrow)");
-      if (a.y === b.y) {
-        const backwards = b.x < a.x;
-        line.setAttribute("d", `M ${backwards ? a.x : x1} ${y1} L ${backwards ? b.x + box.width + 3 : b.x - 3} ${y2}`);
-      } else {
-        const x = a.x + box.width / 2, nextX = b.x + box.width / 2;
-        line.setAttribute("d", `M ${x} ${a.y + box.height} L ${x} ${a.y + box.height + 16} L ${nextX} ${b.y - 3}`);
-      }
-    } else if (b.y < a.y && a.kind.startsWith("catalog-") && b.kind.startsWith("catalog-")) {
+    if (b.y < a.y && a.kind.startsWith("catalog-") && b.kind.startsWith("catalog-")) {
       const start = a.x + box.width / 2;
       const end = b.x + box.width / 2;
       const middle = (a.y + b.y + box.height) / 2;
@@ -293,10 +268,6 @@ function draw() {
     button.dataset.kind = node.kind;
     button.setAttribute("aria-pressed", String(node.id === selected));
     let caption = labels[node.kind];
-    if (node.kind === "decision") {
-      button.dataset.step = node.entry.kind;
-      caption = `${node.entry.index + 1} · ${decisionLabels[node.entry.kind]}`;
-    }
     if (node.kind === "catalog-group" || node.kind === "catalog-section") caption += " · " + node.entry.count;
     if (node.kind === "sentence") {
       button.dataset.reading = node.entry.status;
@@ -346,8 +317,7 @@ function fit() {
 
 function focusNode(node) {
   view.scale = Math.max(.78, view.scale);
-  const drawer = medium.matches && workspace.dataset.selected === "true" ? inspector.offsetWidth + 12 : 0;
-  view.x = (Math.max(180, viewport.clientWidth - drawer) - box.width * view.scale) / 2 - node.x * view.scale;
+  view.x = (viewport.clientWidth - box.width * view.scale) / 2 - node.x * view.scale;
   view.y = (viewport.clientHeight - box.height * view.scale) / 2 - node.y * view.scale;
   transform();
 }
@@ -382,7 +352,7 @@ function button(text, fn) {
 }
 
 async function openCatalogEntry(id, errorTarget) {
-  if (activeDecision) closeDecision(false);
+  if (activeRun) showKnowledge();
   const request = ++openingCatalog;
   if (id.startsWith("catalog:")) {
     select(id);
@@ -649,39 +619,12 @@ function select(id) {
     return;
   }
   selected = id;
-  workspace.dataset.selected = "true";
-  $("close-inspector").hidden = false;
+  if (!inspector.open) inspector.show();
   for (const item of nodes.values()) item.button.setAttribute("aria-pressed", String(item.id === id));
   drawEdges();
   details.replaceChildren(element("span", labels[node.kind], "muted"), element("h3", node.title));
   const entry = node.entry;
-  if (node.kind === "decision") {
-    details.firstChild.textContent = `${entry.index + 1} из ${activeDecision.turn.decision.length} · ${decisionLabels[entry.kind]}`;
-    if (entry.detail) panelText(entry.detail);
-    if (entry.kind === "language" && activeDecision.turn.grounding) {
-      const list = element("ul", "", "decision-reading");
-      for (const token of activeDecision.turn.grounding.tokens) {
-        const readings = [...new Set(token.readings.map((item) => `${item.lemma} [${item.pos}${item.case === "*" ? "" : `, ${item.case}`}]`))];
-        list.append(element("li", `${token.word} → ${readings.join("; ") || "нет словарного чтения"}`));
-      }
-      details.append(list);
-    }
-    if (entry.excerpt) details.append(element("pre", entry.excerpt));
-    if (entry.ref?.url.startsWith("https://")) {
-      const link = element("a", entry.ref.label, "reply-source");
-      link.href = entry.ref.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      details.append(link);
-    }
-    const nav = element("div", "", "turn-options");
-    for (const [delta, title] of [[-1, "Предыдущий шаг"], [1, "Следующий шаг"]]) {
-      const next = `decision:${entry.index + delta}`;
-      if (nodes.has(next)) nav.append(button(title, () => { select(next); nodes.get(next).button.focus(); }));
-    }
-    details.append(nav);
-    if (matchMedia("(max-width: 650px)").matches) inspector.scrollIntoView({ block: "nearest" });
-  } else if (node.kind === "note") {
+  if (node.kind === "note") {
     details.append(element("pre", entry.body));
     if (!entry.flang) { panelText("Для этой заметки нет разбора flang."); return; }
     const list = element("div", "", "sentence-list");
@@ -769,137 +712,163 @@ function renderDrawing(drawing) {
   const link = element("a", "Скачать SVG", "reply-source");
   link.download = square ? "digit-square.svg" : drawing.filled ? "digit-circle.svg" : "digit-outline.svg";
   link.href = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
-  const preview = element("div");
+  const preview = element("div", "", "flow-artwork");
   preview.append(svg, link);
   return preview;
 }
 
-function showDecision(turn, opener) {
-  if (!activeDecision) activeDecision = { baseView: { ...view }, baseSelection: selected };
-  Object.assign(activeDecision, { turn, opener });
-  $("close-inspector").click();
-  workspace.dataset.trace = "true";
-  $("canvas-title").textContent = "Как Digit решил";
-  $("exit-decision").hidden = false;
-  $("decision-summary").hidden = false;
-  build();
-  draw();
-  fit();
-  nodes.get("decision:0")?.button.focus({ preventScroll: true });
-  if (matchMedia("(max-width: 650px)").matches) $("canvas-title").scrollIntoView({ block: "start" });
+function referenceLink(reference) {
+  if (!reference?.url?.startsWith("https://")) return null;
+  const link = element("a", reference.label, "reply-source");
+  link.href = reference.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
 }
 
-function closeDecision(restoreFocus = true) {
-  if (!activeDecision) return;
-  const { baseView, baseSelection, opener } = activeDecision;
-  activeDecision = null;
-  $("close-inspector").click();
-  workspace.dataset.trace = "false";
-  $("canvas-title").textContent = "Граф знаний";
-  $("exit-decision").hidden = true;
-  $("decision-summary").hidden = true;
-  build();
-  draw();
-  if (nodes.has(baseSelection)) select(baseSelection);
-  Object.assign(view, baseView);
-  transform();
-  if (restoreFocus && opener?.isConnected) opener.focus();
-}
-
-$("exit-decision").addEventListener("click", () => closeDecision());
-window.addEventListener("resize", () => { if (activeDecision) { build(); draw(); fit(); } });
-
-function drawDialogue() {
-  const history = $("dialogue-history");
-  const turns = graph.dialogue || [];
-  $("dialogue-empty").hidden = turns.length > 0;
-  history.replaceChildren();
-  for (const turn of turns) {
-    const item = element("article", "", "turn");
-    const reply = element("div", "", "digit-reply");
-    const brand = element("span", "", "reply-brand");
-    const logo = document.createElement("img");
-    logo.src = "./digitable-logo.png"; logo.alt = ""; logo.width = logo.height = 15;
-    brand.append(logo, document.createTextNode("Digit"));
-    reply.append(brand, element("p", turn.reply));
-    const drawing = renderDrawing(turn.drawing);
-    if (drawing) reply.append(drawing);
-    if (turn.understood?.length) {
-      const intents = element("ul", "", "turn-intents");
-      intents.setAttribute("aria-label", "Digit распознал");
-      for (const intent of turn.understood) intents.append(element("li", intent));
-      reply.append(intents);
+function languageReadings(grounding) {
+  const list = element("ul", "", "decision-reading");
+  for (const token of grounding?.tokens || []) {
+    const readings = [...new Set(token.readings.map((item) => `${item.lemma} [${item.pos}${item.case === "*" ? "" : `, ${item.case}`}]`))];
+    const row = element("li", `${token.word} → ${readings.join("; ") || "нет словарного чтения"}`);
+    const support = new Set(token.readings.flatMap((item) => (item.supports || []).map((edge) =>
+      `${item.lemma} [${item.case}] ← ${edge.head} → ${edge.dependent} (${edge.role}; дерево ${edge.tree})`)));
+    if (support.size) {
+      const links = element("ul");
+      for (const relation of support) links.append(element("li", relation));
+      row.append(links);
     }
-    if (turn.grounding) {
-      const trace = element("details");
-      const parts = element("ul");
-      for (const token of turn.grounding.tokens) {
-        const readings = [...new Set(token.readings.map((item) => `${item.lemma} [${item.pos}${item.case === "*" ? "" : `, ${item.case}`}]`))];
-        const row = element("li", `${token.word} → ${readings.join("; ") || "нет словарного чтения"}`);
-        const edges = new Set(token.readings.flatMap((item) => (item.supports || []).map((support) =>
-          `${item.lemma} [${item.case}] ← ${support.head} → ${support.dependent} (${support.role}; дерево ${support.tree})`)));
-        if (edges.size) {
-          const sources = element("ul");
-          for (const edge of edges) sources.append(element("li", edge));
-          row.append(sources);
-        }
-        parts.append(row);
-      }
-      const status = [turn.grounding.grammar, turn.grounding.detail].filter(Boolean).join(" · ");
-      trace.append(element("summary", "Языковой разбор · Flang"), element("p", status), parts);
-      reply.append(trace);
-    }
-    const actions = element("div", "", "turn-options");
-    const status = element("p", "", "feedback");
-    status.setAttribute("role", "status");
-    if (turn.decision?.length) {
-      const show = button("Как Digit решил", () => showDecision(turn, show));
-      show.classList.add("decision-button");
-      actions.append(show);
-    }
-    if (window.digitCanvasVoice?.speak) {
-      actions.append(button("Озвучить", () => window.digitCanvasVoice.speak(turn.reply, (message) => feedback(status, message))));
-    }
-    if (turn.run_id) {
-      actions.append(button("Показать план", () => {
-        const id = "run:" + turn.run_id;
-        select(id);
-        if (nodes.has(id)) focusNode(nodes.get(id));
-      }));
-    }
-    for (const option of turn.options || []) {
-      actions.append(button(option.label, () => {
-        if (option.catalog) {
-          feedback(status, "");
-          openCatalogEntry(option.node, status);
-          return;
-        }
-        if (activeDecision) closeDecision(false);
-        const node = nodes.get(option.node);
-        if (node) { select(node.id); focusNode(node); }
-      }));
-    }
-    if (turn.offer_term) {
-      actions.append(button("Добавить определение", () => {
-        showTab("definition");
-        $("definition-term").value = turn.offer_term[0].toLocaleUpperCase("ru") + turn.offer_term.slice(1);
-        $("definition-body").focus();
-      }));
-    }
-    if (actions.childElementCount) reply.append(actions, status);
-    for (const reference of [...(turn.source ? [turn.source] : []), ...(turn.links || [])]) {
-      if (!reference.url.startsWith("https://")) continue;
-      const link = element("a", reference.label, "reply-source");
-      link.href = reference.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      reply.append(link);
-    }
-    item.append(element("p", turn.text, "user-text"), reply);
-    history.append(item);
+    list.append(row);
   }
-  history.scrollTop = history.scrollHeight;
+  return list;
 }
+
+function renderRun(turn) {
+  const flow = element("article", "", "run-flow");
+  const input = element("header", "", "flow-node flow-input");
+  input.dataset.step = "input";
+  input.append(element("span", "Запрос", "flow-kicker"), element("h2", turn.text));
+  const analysis = element("section", "", "flow-analysis");
+  analysis.append(element("h3", "Как Digit решил"));
+  const recorded = turn.decision || [];
+  const steps = recorded.filter(({ kind }) => kind !== "input" && kind !== "result");
+  if (!steps.length && turn.grounding) steps.push({ kind: "language", title: turn.grounding.grammar, detail: turn.grounding.detail });
+  if (!recorded.length && turn.understood?.length) steps.push({ kind: "intent", title: turn.understood.join(" · ") });
+  if (!recorded.length && turn.source) steps.push({ kind: "source", title: turn.source.label, ref: turn.source });
+  if (steps.length) {
+    const list = element("ol", "", "flow-steps");
+    for (const [index, step] of steps.entries()) {
+      const node = element("li", "", "flow-step");
+      node.dataset.step = step.kind;
+      const title = element("span", `${index + 1} · ${step.kind === "language" ? "Языковой разбор · Flang" : decisionLabels[step.kind]}`, "flow-kicker");
+      const value = element("strong", step.title);
+      if (step.detail || step.excerpt || step.ref || step.kind === "language" && turn.grounding?.tokens.length) {
+        const disclosure = element("details");
+        const summary = element("summary");
+        summary.append(title, value);
+        disclosure.append(summary);
+        if (step.detail) disclosure.append(element("p", step.detail, "muted"));
+        if (step.kind === "language" && turn.grounding) disclosure.append(languageReadings(turn.grounding));
+        const source = referenceLink(step.ref);
+        if (source) disclosure.append(source);
+        if (step.excerpt) disclosure.append(element("pre", step.excerpt));
+        node.append(disclosure);
+      } else node.append(title, value);
+      list.append(node);
+    }
+    analysis.append(list);
+  } else analysis.append(element("p", "Для этого ответа шаги разбора не записаны.", "muted"));
+  const reply = element("section", "", "flow-node flow-answer");
+  reply.dataset.step = "result";
+  reply.append(element("h3", "Ответ Digit", "flow-kicker"), element("p", turn.reply));
+  const drawing = renderDrawing(turn.drawing);
+  if (drawing) reply.append(drawing);
+  const actions = element("div", "", "turn-options");
+  const status = element("p", "", "feedback");
+  status.setAttribute("role", "status");
+  if (window.digitCanvasVoice?.speak) actions.append(button("Озвучить", () =>
+    window.digitCanvasVoice.speak(turn.reply, (message) => feedback(status, message))));
+  if (turn.run_id) actions.append(button("Открыть план навыка", () => openGraphNode(`run:${turn.run_id}`)));
+  if (turn.catalog_node && !(turn.options || []).some((option) => option.node === turn.catalog_node)) {
+    actions.append(button("Открыть карточку", () => openCatalogEntry(turn.catalog_node, $("graph-feedback"))));
+  }
+  for (const option of turn.options || []) {
+    actions.append(button(option.label, () => option.catalog || option.node.startsWith("catalog:")
+      ? openCatalogEntry(option.node, $("graph-feedback")) : openGraphNode(option.node)));
+  }
+  if (turn.offer_term) {
+    actions.append(button("Добавить определение", () => {
+      showTab("definition");
+      $("definition-term").value = turn.offer_term[0].toLocaleUpperCase("ru") + turn.offer_term.slice(1);
+      $("definition-body").focus();
+    }));
+  }
+  if (actions.childElementCount) reply.append(actions, status);
+  for (const reference of [turn.source, ...(turn.links || [])]) {
+    const link = referenceLink(reference);
+    if (link) reply.append(link);
+  }
+  flow.append(input, analysis, reply);
+  $("run-graph").replaceChildren(flow);
+}
+
+function updateRunSwitch() {
+  const picker = $("run-switch");
+  const turns = graph.dialogue || [];
+  const placeholder = element("option", "Результаты · " + turns.length);
+  placeholder.value = "";
+  placeholder.disabled = true;
+  picker.replaceChildren(placeholder, ...[...turns].reverse().map((turn) => {
+    const option = element("option", `#${turn.id} · ${Array.from(turn.text).slice(0, 60).join("")}`);
+    option.value = String(turn.id);
+    return option;
+  }));
+  picker.hidden = !turns.length;
+  picker.value = activeRun === null ? "" : String(activeRun);
+}
+
+function showKnowledge() {
+  activeRun = null;
+  workspace.dataset.view = "graph";
+  $("canvas-title").textContent = "Граф знаний";
+  $("run-graph").hidden = true;
+  $("stage").hidden = false;
+  $("zoom-controls").hidden = false;
+  $("counts").hidden = false;
+  $("run-switch").value = "";
+  $("empty").hidden = nodes.size > 0;
+  viewport.scrollTop = 0;
+}
+
+function showRun(turn) {
+  if (!turn) return;
+  ++openingCatalog;
+  closeInspector();
+  if (workspace.dataset.overview === "true") setOverview(false);
+  activeRun = turn.id;
+  workspace.dataset.view = "result";
+  $("canvas-title").textContent = "Результат на полотне";
+  $("stage").hidden = true;
+  $("zoom-controls").hidden = true;
+  $("empty").hidden = true;
+  $("counts").hidden = true;
+  $("run-switch").value = String(turn.id);
+  feedback($("graph-feedback"), "");
+  renderRun(turn);
+  $("run-graph").hidden = false;
+  $("run-announcement").textContent = `Результат ${turn.id} на полотне: ${turn.reply}`;
+  viewport.scrollTop = 0;
+}
+
+function openGraphNode(id) {
+  const node = nodes.get(id);
+  if (!node) return;
+  showKnowledge();
+  select(id);
+  focusNode(node);
+}
+
+$("run-switch").addEventListener("change", (event) => showRun(graph.dialogue.find((turn) => String(turn.id) === event.target.value)));
 
 async function load(id = null, focus = false) {
   const initial = graph === undefined;
@@ -914,19 +883,23 @@ async function load(id = null, focus = false) {
   $("flang-hint").textContent = graph.flang_ready ? "Разбор выполняется локально во flang." : "Для разбора нужен запуск с --flang-module.";
   build();
   draw();
-  drawDialogue();
-  const empty = !graph.notes.length && !graph.mcp.length && !graph.skills.length && !graph.catalog_groups?.length;
-  $("empty").hidden = !empty;
-  if (initial) fit();
+  updateRunSwitch();
+  $("empty").hidden = activeRun !== null || nodes.size > 0;
+  if (initial) {
+    fit();
+    if (location.hash !== "#graph") showRun(graph.dialogue?.at(-1));
+  }
   if (id && nodes.has(id)) {
+    showKnowledge();
     select(id);
     if (focus) focusNode(nodes.get(id));
   }
 }
 
 viewport.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
+  if (activeRun !== null || event.button !== 0 || event.target.closest("#empty")) return;
   const id = event.target.closest(".node")?.dataset.id;
+  if (!id && inspector.open) closeInspector();
   const target = id ? nodes.get(id) : view;
   if (!target) return;
   drag = { id, target, handle: id ? target.button : viewport, pointer: event.pointerId,
@@ -956,6 +929,7 @@ function endDrag(event) {
 viewport.addEventListener("pointerup", endDrag);
 viewport.addEventListener("pointercancel", endDrag);
 viewport.addEventListener("wheel", (event) => {
+  if (activeRun !== null) return;
   event.preventDefault();
   const rect = viewport.getBoundingClientRect();
   zoom(event.deltaY < 0 ? 1.12 : 1 / 1.12, event.clientX - rect.x, event.clientY - rect.y);
@@ -964,6 +938,7 @@ $("zoom-in").addEventListener("click", () => zoom(1.2));
 $("zoom-out").addEventListener("click", () => zoom(1 / 1.2));
 $("fit").addEventListener("click", fit);
 function setOverview(overview) {
+  if (overview) showKnowledge();
   workspace.dataset.overview = String(overview);
   $("graph-overview").setAttribute("aria-pressed", String(overview));
   $("graph-overview").textContent = overview ? "К рабочему виду" : "Весь граф";
@@ -974,9 +949,13 @@ function setOverview(overview) {
     draw();
   }
   history.replaceState(null, "", overview ? "#graph" : location.pathname);
-  requestAnimationFrame(fit);
+  requestAnimationFrame(() => { if (activeRun === null) fit(); });
 }
-$("graph-overview").addEventListener("click", () => setOverview(workspace.dataset.overview !== "true"));
+$("graph-overview").addEventListener("click", () => {
+  const overview = workspace.dataset.overview !== "true";
+  setOverview(overview);
+  if (!overview) showRun(graph.dialogue?.at(-1));
+});
 $("expand-all").addEventListener("click", async () => {
   const control = $("expand-all");
   const status = $("graph-feedback");
@@ -991,7 +970,7 @@ $("expand-all").addEventListener("click", async () => {
       catalogPage = null;
       catalogEntry = null;
       textBranch = null;
-      $("close-inspector").click();
+      closeInspector();
     }
     build();
     draw();
@@ -1001,36 +980,32 @@ $("expand-all").addEventListener("click", async () => {
     feedback(status, error.message, true);
   } finally { control.disabled = false; }
 });
-$("close-inspector").addEventListener("click", () => {
+function closeInspector() {
   const previous = nodes.get(selected);
   selected = null;
-  workspace.dataset.selected = "false";
-  $("close-inspector").hidden = true;
+  if (inspector.open) inspector.close();
   if (previous) previous.button.setAttribute("aria-pressed", "false");
-  details.replaceChildren(element("p", "Выбери узел на полотне.", "muted"));
+  details.replaceChildren();
   drawEdges();
+}
+$("close-inspector").addEventListener("click", closeInspector);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && inspector.open) closeInspector();
 });
 
 const panels = { dialogue: "dialogue-panel", text: "text-form", definition: "definition-form", mcp: "mcp-form" };
 function showTab(tab) {
   if (tab !== "dialogue") {
-    if (activeDecision) closeDecision(false);
     window.digitCanvasVoice?.cancel();
     window.digitLiveVoice?.stop();
   }
-  if (workspace.dataset.overview === "true") setOverview(false);
   for (const [name, id] of Object.entries(panels)) {
     $(name + "-tab").setAttribute("aria-pressed", String(name === tab));
     $(id).hidden = name !== tab;
   }
-  if (tab === "dialogue") $("dialogue-history").scrollTop = $("dialogue-history").scrollHeight;
 }
 for (const tab of Object.keys(panels)) $(tab + "-tab").addEventListener("click", () => showTab(tab));
 $("add-first").addEventListener("click", () => { showTab("text"); $("note").focus(); });
-$("greeting-example").addEventListener("click", () => {
-  $("message").value = "Привет, как дела?";
-  $("message").focus();
-});
 $("note-example").addEventListener("click", () => {
   $("note").value = "Все люди смертны. Сократ — человек. Незнакомое слово: зумбрик.";
   $("note").focus();
@@ -1045,15 +1020,17 @@ $("message").addEventListener("keydown", (event) => {
 reportAction($("dialogue-form"), async (fields, status) => {
   const turn = await api("dialogue", { text: fields.text });
   if ($("message").value === fields.text) $("message").value = "";
-  const node = turn.run_id ? "run:" + turn.run_id : turn.definition_id ? "definition:" + turn.definition_id : null;
-  await load(node, Boolean(node));
+  await load();
+  showRun(turn);
   feedback(status, "");
-  if (turn.catalog_node) await openCatalogEntry(turn.catalog_node, status);
-  if (!$("dialogue-panel").hidden) $("message").focus();
+  if (!$("dialogue-panel").hidden && matchMedia("(pointer: fine)").matches) $("message").focus({ preventScroll: true });
 });
 window.digitLiveVoice?.connect(async (text) => {
   const turn = await api("dialogue", { text, voice: true });
-  if (!["confirm-voice", "voice-fragment"].includes(turn.status)) await load();
+  if (!["confirm-voice", "voice-fragment"].includes(turn.status)) {
+    await load();
+    showRun(turn);
+  }
   return turn;
 });
 
@@ -1062,6 +1039,7 @@ reportAction($("text-form"), async (fields, status) => {
   if (note.status === "dialogue") {
     feedback(status, "");
     await load();
+    showRun(graph.dialogue?.at(-1));
     showTab("dialogue");
     return;
   }
