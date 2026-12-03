@@ -91,7 +91,10 @@ form label { margin-top: 5px; font-size: 13px; }
 .feedback:empty { display: none; }
 .feedback[data-error=true] { color: var(--error); }
 #dialogue-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-#dialogue-empty { margin: 16px 14px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+#dialogue-empty {
+  min-height: 0; overflow-y: auto; margin: 16px 14px; padding: 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--surface);
+}
 #dialogue-empty h3 { margin-top: 10px; }
 #dialogue-empty p { margin: 4px 0 12px; color: var(--muted); font-size: 13px; }
 #dialogue-empty button { color: var(--accent); }

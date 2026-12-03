@@ -10,6 +10,7 @@ import pytest
 
 from digit_cli import __version__
 
+
 def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
     build = os.environ.get("DIGIT_TEST_BROWSER_BUILD")
     executable = os.environ.get("DIGIT_TEST_CHROMIUM")
@@ -24,7 +25,7 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
         browser = driver.chromium.launch(executable_path=executable)
         try:
             url = f"http://127.0.0.1:{server.server_port}/"
-            page = browser.new_page()
+            page = browser.new_page(viewport={"width": 980, "height": 600})
             writes, requests, errors = [], [], []
             page.on("request", lambda request: (requests.append(request.url), writes.append(request.url) if request.method != "GET" else None))
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -41,6 +42,14 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
                 result = page.locator(".turn").last
                 p.expect(result).to_contain_text(text)
                 return result
+
+            # A fresh conversation has a taller welcome card and must keep the
+            # controls reachable before the first turn, including with voice enabled.
+            send = page.get_by_role("button", name="Отправить", exact=True)
+            send.click(trial=True)
+            live = page.locator("#live-microphone")
+            if live.is_visible():
+                live.click(trial=True)
 
             hello = say("Привет, как дела?")
             p.expect(hello).to_contain_text("Я на связи. Что разберём?")
@@ -86,10 +95,10 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(page.locator("#graph-feedback")).to_contain_text("Развёрнуто 1906 записей")
             page.get_by_role("button", name="Свернуть всё").click()
             page.get_by_role("button", name="К рабочему виду").click()
-            page.set_viewport_size({"width": 980, "height": 600})
-            compose = page.get_by_role("button", name="Отправить", exact=True).bounding_box()
+            compose = send.bounding_box()
             version = page.locator("#digit-version").bounding_box()
-            assert compose and version and compose["y"] + compose["height"] <= 600
+            assert compose and version
+            assert compose["y"] + compose["height"] <= version["y"]
             assert version["y"] + version["height"] <= 600
 
             another = browser.new_page()
