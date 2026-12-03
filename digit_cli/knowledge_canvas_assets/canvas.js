@@ -48,6 +48,7 @@ const sceneRenderer = import(`./workspace-draw.js${assetVersion}`);
 const sceneSvg = $("scene-graphic");
 const composer = $("point-composer");
 const toolMenu = $("tool-menu");
+const figureSelection = new Set();
 let entryAnchor = null;
 const boards = {
   drawing: ["Холст", "Кликни в любом месте", "Напиши «Нарисуй круг», чтобы поставить фигуру в выбранной точке."],
@@ -831,6 +832,7 @@ function updateRunSwitch() {
 }
 
 function showKnowledge() {
+  figureSelection.clear();
   board = "knowledge";
   $("canvas-title").textContent = "Граф знаний";
   $("stage").hidden = false;
@@ -855,9 +857,13 @@ function renderCamera() {
 function fitBoard() {
   if (!sceneBounds || !viewport.clientWidth || !viewport.clientHeight) return;
   const { x, y, w, h } = sceneBounds;
-  const scale = Math.min(1.25, viewport.clientWidth / w, viewport.clientHeight / h);
+  const result = $("run-graph");
+  const reserved = board === "proof" && !result.hidden
+    ? Math.max(0, viewport.getBoundingClientRect().bottom - result.getBoundingClientRect().top + 8) : 0;
+  const availableHeight = Math.max(1, viewport.clientHeight - reserved);
+  const scale = Math.min(1.25, viewport.clientWidth / w, availableHeight / h);
   const tw = viewport.clientWidth / scale, th = viewport.clientHeight / scale;
-  camera = { x: x + (w - tw) / 2, y: y + (h - th) / 2, w: tw, h: th };
+  camera = { x: x + (w - tw) / 2, y: y + (h - availableHeight / scale) / 2, w: tw, h: th };
   renderCamera();
 }
 
@@ -878,10 +884,14 @@ function showBoard(kind, keepCamera = false) {
   if (!scene || !boards[kind]) return;
   if (workspace.dataset.overview === "true") setOverview(false);
   closeInspector();
-  if (board !== kind && entryAnchor?.place) {
-    entryAnchor.place = false;
-    entryAnchor.point = null;
-    $("composer-caption").textContent = "Запрос на полотне";
+  if (board !== kind) {
+    figureSelection.clear();
+    if (entryAnchor?.place || entryAnchor?.selection.length) {
+      entryAnchor.place = false;
+      entryAnchor.point = null;
+      entryAnchor.selection = [];
+      $("composer-caption").textContent = "Запрос на полотне";
+    }
   }
   keepCamera &&= board === kind && Boolean(camera);
   board = kind;
@@ -895,12 +905,13 @@ function showBoard(kind, keepCamera = false) {
   sceneSvg.removeAttribute("hidden");
   $("scene-empty").hidden = hasBoardContent(kind);
   $("scene-switch").value = kind;
-  sceneBounds = drawBoard(sceneSvg, scene, kind);
+  sceneBounds = drawBoard(sceneSvg, scene, kind, { selected: figureSelection, width: viewport.clientWidth });
   const downloadable = $("export-scene");
   downloadable.hidden = !hasBoardContent(kind);
   if (!downloadable.hidden) {
     const copy = sceneSvg.cloneNode(true);
     copy.removeAttribute("id");
+    copy.querySelectorAll("[data-selection-outline]").forEach((outline) => outline.remove());
     const { x, y, w, h } = sceneBounds;
     copy.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
     copy.setAttribute("width", `${w}`);
@@ -917,7 +928,7 @@ function showRun(turn) {
   if (!turn) return;
   ++openingCatalog;
   activeRun = turn.id;
-  if (turn.view && (board !== turn.view || turn.sceneRun)) showBoard(turn.view, Boolean(turn.placed));
+  if (turn.view && (board !== turn.view || turn.sceneRun)) showBoard(turn.view, Boolean(turn.placed || turn.keepView));
   if (turn.proofGraph && scene?.proofRun === String(turn.id)) showBoard("proof");
   $("run-switch").value = String(turn.id);
   feedback($("graph-feedback"), "");
@@ -927,7 +938,8 @@ function showRun(turn) {
     $("scene-empty-hint").textContent = turn.reply;
   }
   $("run-graph").hidden = false;
-  if (board !== "knowledge") resizeBoard();
+  if (board === "proof") fitBoard();
+  else if (board !== "knowledge") resizeBoard();
   positionComposer();
   $("run-announcement").textContent = `Результат ${turn.id} на полотне: ${turn.reply}`;
   viewport.scrollTop = 0;
@@ -955,7 +967,11 @@ document.addEventListener("pointerdown", (event) => {
   if (toolMenu.open && !toolMenu.contains(event.target)) toolMenu.open = false;
 });
 $("export-scene").addEventListener("click", () => { toolMenu.open = false; });
-window.addEventListener("resize", () => { if (board !== "knowledge") resizeBoard(); positionComposer(); });
+window.addEventListener("resize", () => {
+  if (board === "proof" && scene?.proof) showBoard("proof");
+  else if (board !== "knowledge") resizeBoard();
+  positionComposer();
+});
 
 async function load(id = null, focus = false) {
   const initial = graph === undefined;
@@ -1036,8 +1052,10 @@ function endDrag(event) {
   if (!drag || drag.pointer !== event.pointerId) return;
   const finished = drag;
   if (finished.id && finished.moved) rememberPosition(finished.target);
-  if (event.type === "pointerup" && !finished.moved && !finished.id && !finished.object) {
-    pendingTap = { clientX: event.clientX, clientY: event.clientY, place: true };
+  if (event.type === "pointerup" && !finished.moved && !finished.id) {
+    const objectId = finished.object?.getAttribute("data-object-id");
+    if (!finished.object || objectId) pendingTap = { clientX: event.clientX, clientY: event.clientY, objectId,
+      additive: event.shiftKey || event.pointerType === "touch" && !composer.hidden && figureSelection.size > 0 };
   }
   setTimeout(() => { if (drag === finished) drag = null; });
 }
@@ -1049,7 +1067,12 @@ viewport.addEventListener("click", (event) => {
   pendingTap = null;
   event.preventDefault();
   // Focus on the trusted click, after the pointer/touch sequence. This also opens the soft keyboard.
-  openComposer("dialogue", tap);
+  if (tap.objectId) selectFigure(tap.objectId, tap);
+  else {
+    figureSelection.clear();
+    paintSelection();
+    openComposer("dialogue", { ...tap, place: true });
+  }
 });
 viewport.addEventListener("wheel", (event) => {
   event.preventDefault();
@@ -1125,6 +1148,24 @@ function canvasPoint(clientX, clientY) {
   return { x: point.x, y: point.y };
 }
 
+function paintSelection() {
+  for (const element of sceneSvg.querySelectorAll("[data-object-id]")) {
+    const selected = figureSelection.has(element.dataset.objectId);
+    element.dataset.selected = String(selected);
+    element.setAttribute("aria-description", selected ? "Фигура выделена" : "Клик для команды к фигуре");
+    element.querySelector("[data-selection-outline]")?.setAttribute("visibility", selected ? "visible" : "hidden");
+  }
+}
+
+function selectFigure(id, { clientX, clientY, additive = false } = {}) {
+  if (board !== "drawing" || !scene?.drawing.objects.some((node) => node.id === id)) return;
+  if (!additive) figureSelection.clear();
+  if (additive && figureSelection.has(id)) figureSelection.delete(id);
+  else figureSelection.add(id);
+  paintSelection();
+  openComposer("dialogue", { clientX, clientY });
+}
+
 function positionComposer() {
   if (composer.hidden || !entryAnchor) return;
   const rect = viewport.getBoundingClientRect(), root = workspace.getBoundingClientRect();
@@ -1171,12 +1212,15 @@ function openComposer(tab = "dialogue", { clientX, clientY, place = false, voice
     window.digitLiveVoice?.stop();
   }
   composer.dataset.voice = String(voice);
+  const selection = tab === "dialogue" && board === "drawing" ? [...figureSelection] : [];
   entryAnchor = { fx: (x - rect.left) / rect.width, fy: (y - rect.top) / rect.height,
-    place: place && board === "drawing", point: place ? canvasPoint(x, y) : null };
+    place: place && board === "drawing", point: place ? canvasPoint(x, y) : null, selection };
   for (const [name, id] of Object.entries(panels)) {
     $(id).hidden = name !== tab;
   }
-  $("composer-caption").textContent = { dialogue: entryAnchor.place ? "Запрос в этой точке" : "Запрос на полотне",
+  const selectionTitle = selection.length === 1 ? scene?.drawing.objects.find(({ id }) => id === selection[0])?.label
+    : selection.length ? `Выделено фигур: ${selection.length}` : null;
+  $("composer-caption").textContent = { dialogue: selectionTitle || (entryAnchor.place ? "Запрос в этой точке" : "Запрос на полотне"),
     text: "Добавить текст", definition: "Добавить понятие", mcp: "Подключить MCP" }[tab];
   toolMenu.open = false;
   composer.hidden = false;
@@ -1189,6 +1233,7 @@ $("close-composer").addEventListener("click", () => closeComposer());
 $("voice-tab").addEventListener("click", () => openComposer("dialogue", { voice: true }));
 window.visualViewport?.addEventListener("resize", positionComposer);
 new ResizeObserver(positionComposer).observe(composer);
+new ResizeObserver(() => { if (board === "proof") fitBoard(); }).observe($("run-graph"));
 $("add-first").addEventListener("click", () => openComposer("text"));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -1198,6 +1243,13 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey
     || event.target.closest("input, textarea, select, [contenteditable=true]")) return;
+  const figure = event.target.closest("[data-object-id]");
+  if (event.key === "Enter" && figure) {
+    event.preventDefault();
+    const rect = figure.getBoundingClientRect();
+    selectFigure(figure.dataset.objectId, { clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, additive: event.shiftKey });
+    return;
+  }
   if (event.key === "/" || event.key === "Enter" && event.target === viewport) {
     event.preventDefault();
     openComposer();
@@ -1217,7 +1269,7 @@ $("message").addEventListener("keydown", (event) => {
 reportAction($("dialogue-form"), async (fields, status) => {
   const anchor = entryAnchor;
   await initialized;
-  const turn = await submitWorkspace(fields.text, false, anchor?.point);
+  const turn = await submitWorkspace(fields.text, false, anchor?.point, anchor?.selection);
   if ($("message").value === fields.text) $("message").value = "";
   feedback(status, "");
   if (entryAnchor === anchor && composer.dataset.voice !== "true") {
@@ -1226,12 +1278,12 @@ reportAction($("dialogue-form"), async (fields, status) => {
   }
 });
 
-async function submitWorkspace(text, voice = false, point = null) {
+async function submitWorkspace(text, voice = false, point = null, selection = []) {
   await initialized;
   if (!scene) throw new Error("Холст не открыт.");
   const { runSceneCommand, sceneTransaction } = await sceneModule;
-  const localRun = browserMode ? null : await runSceneCommand(graph.layout_id, text, { board, point, current: scene });
-  const turn = localRun?.result || await api("dialogue", { text, voice, board, point });
+  const localRun = browserMode ? null : await runSceneCommand(graph.layout_id, text, { board, point, selection, current: scene });
+  const turn = localRun?.result || await api("dialogue", { text, voice, board, point, selection });
   if (turn.sceneRun) {
     scene = localRun?.scene || (await sceneTransaction(graph.layout_id)).scene;
     updateRunSwitch();
@@ -1254,7 +1306,7 @@ async function submitWorkspace(text, voice = false, point = null) {
   return turn;
 }
 
-window.digitLiveVoice?.connect((text) => submitWorkspace(text, true));
+window.digitLiveVoice?.connect((text) => submitWorkspace(text, true, null, board === "drawing" ? [...figureSelection] : []));
 
 reportAction($("text-form"), async (fields, status) => {
   const note = await api("remember", { text: fields.text, source: fields.source.trim() || "Заметка с полотна" });

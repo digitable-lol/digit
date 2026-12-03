@@ -34,26 +34,41 @@ function endpoints(from, to, rx, ry) {
   return [from.x + dx * t, from.y + dy * t, to.x - dx * t, to.y - dy * t];
 }
 
-function drawing(parent, model) {
+const radius = (object) => Number.isFinite(object.radius) ? object.radius : 40;
+
+function drawingEnds(from, to) {
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const param = (object) => (radius(object) + 2.5) / (object.kind === "square" ? Math.max(Math.abs(dx), Math.abs(dy)) : Math.hypot(dx, dy));
+  const f = param(from), t = param(to);
+  return f + t < 1 ? [from.x + dx * f, from.y + dy * f, to.x - dx * t, to.y - dy * t] : null;
+}
+
+function drawing(parent, model, selected) {
   const byId = new Map(model.objects.map((object) => [object.id, object]));
   for (const edge of model.edges) {
     const from = byId.get(edge.from), to = byId.get(edge.to);
     if (!from || !to) continue;
     const group = accessibleGroup(`Связь: ${from.label} — ${to.label}`, { "data-from": from.id, "data-to": to.id });
-    line(group, ...endpoints(from, to, 43, 43), { stroke: colors.accent });
+    const ends = drawingEnds(from, to);
+    if (ends) line(group, ...ends, { stroke: colors.accent });
     parent.append(group);
   }
   for (const object of model.objects) {
-    const { x, y, kind } = object;
-    const group = accessibleGroup(object.label, { "data-object-id": object.id, "data-shape": kind, "data-x": x, "data-y": y });
+    const { x, y, kind } = object, r = radius(object);
+    const group = accessibleGroup(object.label, { "data-object-id": object.id, "data-shape": kind, "data-x": x, "data-y": y, "data-radius": r,
+      "data-selected": String(selected.has(object.id)), tabindex: 0 });
     const fill = kind === "outline" ? "none" : kind === "square" ? "#464270" : "#075d63";
     const style = { fill, stroke: kind === "square" ? colors.violet : colors.accent, "stroke-width": 2.5 };
-    group.append(kind === "square" ? svg("rect", { x: x - 40, y: y - 40, width: 80, height: 80, rx: 1, ...style })
-      : svg("circle", { cx: x, cy: y, r: 40, ...style }));
-    label(group, object.label, x, y + 60);
+    group.append(kind === "square" ? svg("rect", { x: x - r, y: y - r, width: 2 * r, height: 2 * r, rx: 1, ...style })
+      : svg("circle", { cx: x, cy: y, r, ...style, "pointer-events": "all" }));
+    group.append(svg("path", { d: `M ${x - r - 6} ${y - r - 6} h ${2 * r + 12} v ${2 * r + 12} h ${-2 * r - 12} z`,
+      fill: "none", stroke: colors.accent, "stroke-dasharray": "4 4", "pointer-events": "none", "data-selection-outline": "",
+      visibility: selected.has(object.id) ? "visible" : "hidden" }));
+    label(group, object.label, x, y + r + 20);
     parent.append(group);
   }
-  return bounds(model.objects, 100, 145);
+  const max = Math.max(40, ...model.objects.map(radius));
+  return bounds(model.objects, 2 * max + 20, 2 * max + 65);
 }
 
 function sequence(parent, model) {
@@ -118,40 +133,121 @@ function c4(parent, model) {
   return frame;
 }
 
-function proof(parent, certificate) {
-  const color = { proven: colors.accent, unproven: colors.orange, opposite: colors.orange, conflict: colors.violet };
-  const captions = { proven: "Доказано", unproven: "Не выведено из посылок", opposite: "Доказано обратное", conflict: "Противоречие" };
-  const accent = color[certificate.verdict];
-  const chain = [certificate.support, certificate.opposite].filter(Boolean);
-  const size = Math.max(1, ...chain.map((path) => path.arrows.length + 1));
-  const w = Math.max(480, size * 245), h = chain.length ? 114 + chain.length * 136 : 150;
-  label(parent, `${captions[certificate.verdict]} · ${certificate.assertion}`, 12, 31, { anchor: "start", color: accent, size: 16, width: Math.floor(w / 9) });
-  label(parent, "Посылка и композиция применённых импликаций", 12, 55, { anchor: "start", color: colors.muted, width: 62 });
-  for (const [row, path] of chain.entries()) {
-    const y = 116 + 136 * row;
-    for (const [index, item] of [path.initial, ...path.arrows].entries()) {
-      const x = 106 + 245 * index;
-      const title = index === 0 ? item.text : `${item.to}(${certificate.subject})`;
-      const formal = index === 0 ? item.form : `${item.to}(${certificate.subject})`;
-      const group = accessibleGroup(title, { "data-proof-node": `${row}:${index}` });
-      group.append(svg("rect", { x: x - 94, y: y - 28, width: 188, height: 58, rx: 7, fill: colors.panel, stroke: index === path.arrows.length ? accent : colors.line }));
-      label(group, formal, x, y + 5, { width: 24 });
-      if (index) {
-        const rule = accessibleGroup(`Правило: ${item.text}`, { "data-proof-rule": formal });
-        line(rule, x - 151, y, x - 98, y, { stroke: accent, "marker-end": "url(#scene-arrow)" });
-        label(rule, `R${index}`, x - 124, y - 9, { size: 12, color: accent });
-        parent.append(rule);
-      }
-      parent.append(group);
-      if (index) label(parent, `R${index}: ${item.form}`, x - 105, y + 51, { anchor: "start", size: 11, width: 34 });
+const subscript = (n) => String(n).replace(/\d/g, (digit) => "₀₁₂₃₄₅₆₇₈₉"[digit]);
+
+function paragraphs(parent, text, x, y, width, { size = 14, color = colors.text } = {}) {
+  const max = Math.max(12, Math.floor(width / (size * .61)));
+  let rest = text;
+  while (rest.length) {
+    let end = rest.length;
+    if (end > max) {
+      const gap = rest.lastIndexOf(" ", max);
+      end = gap > max / 3 ? gap : max;
     }
+    label(parent, rest.slice(0, end), x, y, { size, color, width: end + 2, anchor: "start" });
+    rest = rest.slice(end).trimStart();
+    y += size + 5;
   }
-  if (certificate.unread.length) label(parent, `Не вошло в доказательство: ${certificate.unread.length} неразобранных посылок`, 12, h - 15,
-    { anchor: "start", color: colors.orange, size: 12, width: 75 });
-  return { x: -12, y: -8, w: w + 32, h: h + 16 };
+  return y;
 }
 
-export function drawWorkspace(parent, scene, kind) {
+function proof(parent, certificate, viewportWidth) {
+  const captions = { proven: "Доказано", unproven: "Не выведено из посылок", opposite: "Доказано обратное", conflict: "Противоречие" };
+  const accent = { proven: colors.accent, unproven: colors.orange, opposite: colors.orange, conflict: colors.violet }[certificate.verdict];
+  const chains = [certificate.support, certificate.opposite].filter(Boolean);
+  const w = Math.max(312, Math.min(780, viewportWidth - 32));
+  let y = paragraphs(parent, `${captions[certificate.verdict]} · ${certificate.assertion}`, 8, 24, w - 24, { color: accent, size: 16 }) + 8;
+  const base = (term) => term.replace(/^не /u, "");
+  const terms = new Map();
+  const name = (term) => {
+    const root = base(term);
+    if (!terms.has(root)) terms.set(root, terms.size + 1);
+    const index = subscript(terms.get(root));
+    return { predicate: `${term === root ? "" : "¬"}P${index}`, set: `${term === root ? "" : "U ∖ "}A${index}` };
+  };
+  for (const path of chains) {
+    name(path.initial.form.split("(")[0]);
+    for (const { from, to } of path.arrows) { name(from); name(to); }
+  }
+  if (chains.length) {
+    y = paragraphs(parent, `U — область объектов, a = ${certificate.subject}. ${[...terms].map(([term, i]) => `P${subscript(i)}: ${term}`).join(" · ")}.`,
+      8, y, w - 24, { size: 13, color: colors.muted }) + 7;
+  }
+  if (certificate.verdict === "conflict") y = paragraphs(parent, "Ветви показаны отдельно: у противоречивых посылок нет общей модели.", 8, y, w - 24,
+    { size: 13, color: colors.orange }) + 7;
+
+  function band(kind, title, tint, paint) {
+    const group = svg("g", { "data-proof-view": kind, role: "group", "aria-label": title });
+    const frame = svg("rect", { x: 8, y, width: w - 16, rx: 8, fill: colors.panel, stroke: colors.line });
+    const top = y;
+    group.append(frame);
+    parent.append(group);
+    y = paragraphs(group, title, 20, y + 22, w - 40, { color: tint, size: 15 }) + 8;
+    paint(group);
+    frame.setAttribute("height", y - top - 4);
+    y += 14;
+  }
+  const row = (parent, text, options = {}) => { y = paragraphs(parent, text, 20, y, w - 40, options); };
+  const setOperand = (term) => term.startsWith("U ") ? `(${term})` : term;
+
+  if (!chains.length) row(parent, "Нет проверенной цепочки: включения и композиция не построены.", { color: colors.muted });
+  for (const [branch, path] of chains.entries()) {
+    if (chains.length > 1) row(parent, `Ветвь ${branch + 1}`, { color: accent });
+    const start = name(path.initial.form.split("(")[0]);
+    const end = path.arrows.length ? name(path.arrows.at(-1).to) : start;
+
+    band("logic", "Кванторы и предикаты", colors.blue, (group) => {
+      const premise = accessibleGroup(path.initial.text, { "data-proof-node": `${branch}:0` });
+      row(premise, `${start.predicate}(a) — посылка`);
+      group.append(premise);
+      path.arrows.forEach((rule, index) => {
+        const formula = `∀x ∈ U (${name(rule.from).predicate}(x) ⇒ ${name(rule.to).predicate}(x))`;
+        const node = accessibleGroup(`Правило ${index + 1}: ${rule.text}`, { "data-proof-rule": formula });
+        row(node, `R${index + 1}: ${formula}`);
+        row(node, `При x := a: ${name(rule.from).predicate}(a) ⇒ ${name(rule.to).predicate}(a)`, { color: colors.muted, size: 12 });
+        group.append(node);
+      });
+      const result = accessibleGroup(`${end.predicate}(a)`, { "data-proof-node": `${branch}:conclusion` });
+      row(result, `∴ ${end.predicate}(a)${path.arrows.length ? " · modus ponens" : " · из посылки"}`, { color: accent });
+      group.append(result);
+    });
+
+    band("sets", "Теория множеств", colors.violet, (group) => {
+      row(group, "Aᵢ = { x ∈ U | Pᵢ(x) }; ¬Pᵢ задаёт U ∖ Aᵢ.", { size: 13, color: colors.muted });
+      row(group, `a ∈ ${setOperand(start.set)}`);
+      for (const { from, to } of path.arrows) row(group, `${setOperand(name(from).set)} ⊆ ${setOperand(name(to).set)}`);
+      row(group, `∴ a ∈ ${setOperand(end.set)}`, { color: accent });
+    });
+
+    band("category", "Категория включений", colors.accent, (group) => {
+      row(group, "Тонкая категория (𝒫(U), ⊆): подмножества — объекты, включения — стрелки.", { size: 13, color: colors.muted });
+      const objects = ["{a}", start.set, ...path.arrows.map(({ to }) => name(to).set)];
+      const perRow = Math.max(2, Math.floor((w - 40) / 103));
+      for (let first = 0; first < objects.length - 1; first += perRow - 1) {
+        const items = objects.slice(first, first + perRow);
+        const cell = Math.min(148, (w - 40) / items.length);
+        items.forEach((value, i) => {
+          const x = 20 + i * cell;
+          group.append(svg("rect", { x, y: y - 10, width: 67, height: 32, rx: 5, fill: "#071018", stroke: colors.line }));
+          label(group, value, x + 33, y + 10, { size: 13, width: 12 });
+          if (i) {
+            const arrow = accessibleGroup(`${items[i - 1]} → ${value}`, { "data-proof-inclusion": `${first + i - 1}` });
+            line(arrow, x - cell + 68, y + 6, x - 5, y + 6, { stroke: colors.accent, "marker-end": "url(#scene-arrow)" });
+            label(arrow, `i${subscript(first + i - 1)}`, x - (cell - 65) / 2, y + 1, { size: 11 });
+            group.append(arrow);
+          }
+        });
+        y += 43;
+      }
+      const composition = path.arrows.length === 0 ? "i₀" : path.arrows.length === 1 ? "i₁ ∘ i₀" : `i${subscript(path.arrows.length)} ∘ … ∘ i₀`;
+      row(group, `${composition} : {a} → ${end.set}`, { color: accent });
+    });
+  }
+  if (certificate.unread?.length) row(parent, `Не разобрано посылок: ${certificate.unread.length}`, { color: colors.orange, size: 13 });
+  return { x: 0, y: 0, w, h: Math.max(y + 8, 108) };
+}
+
+export function drawWorkspace(parent, scene, kind, { selected = new Set(), width = 780 } = {}) {
   parent.replaceChildren();
   const title = { drawing: "Рисунок", sequence: "Диаграмма последовательности", c4: "Схема C4", proof: "Граф доказательства" }[kind];
   parent.setAttribute("aria-label", title);
@@ -160,9 +256,9 @@ export function drawWorkspace(parent, scene, kind) {
   const defs = svg("defs");
   defs.append(marker);
   parent.append(defs);
-  if (kind === "drawing") return drawing(parent, scene.drawing);
+  if (kind === "drawing") return drawing(parent, scene.drawing, selected);
   if (kind === "sequence" && scene.sequence) return sequence(parent, scene.sequence);
   if (kind === "c4" && scene.c4) return c4(parent, scene.c4);
-  if (kind === "proof" && scene.proof) return proof(parent, scene.proof);
+  if (kind === "proof" && scene.proof) return proof(parent, scene.proof, width);
   return { x: -180, y: -120, w: 360, h: 240 };
 }

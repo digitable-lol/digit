@@ -383,7 +383,7 @@
         const text = body.text.trim();
         if (!text || text.length > 1200) throw new Error("Пустое или слишком длинное сообщение.");
         const { runSceneCommand } = await sceneEngine();
-        const sceneRun = await runSceneCommand(layoutId, text, { board: body.board, point: body.point,
+        const sceneRun = await runSceneCommand(layoutId, text, { board: body.board, point: body.point, selection: body.selection,
           inspect: async (value) => (await languageEvidence(value, d)).grounding });
         if (sceneRun) return sceneRun.result;
         const result = { text, ...await answer(text, d, body.voice === true) };

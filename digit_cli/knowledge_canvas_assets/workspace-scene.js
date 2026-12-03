@@ -20,6 +20,16 @@ const capped = (value) => Array.from(value).length <= 64 && value;
 const reply = (view, text, trace, status = "scene") => ({ status, view, reply: text, trace });
 const clarify = (view, text, why) => reply(view, text, [{ kind: "check", title: "Нужно уточнение", detail: why }], "clarify");
 const step = (kind, title, detail) => ({ kind, title, detail });
+export const radiusOf = (object) => Number.isFinite(object.radius) ? Math.min(144, Math.max(12, object.radius)) : 40;
+
+const editSize = /^(?:сделай(?: (.+?))? (больше|крупнее|меньше|мельче)|(увеличь|уменьши)(?: (.+?))?)(?: на (\d{1,3})\s*%)?$/u;
+const editPosition = /^(?:перемести|подвинь|сдвинь|передвинь)(?: (.+?))? (правее|левее|выше|ниже|вправо|влево|вверх|вниз)(?: на (\d{1,3})(?: (?:единиц[уы]?|пиксел(?:ей|я|ь)))?)?$/u;
+const contextualTarget = /^(?:ее|ее же|его|эту фигуру|этот объект|выбранную фигуру)$/u;
+
+function selectedObjects(drawing, selection) {
+  if (!Array.isArray(selection) || !selection.length) return null;
+  return [...new Set(selection)].map((value) => ({ object: drawing.objects.find((node) => node.id === value) }));
+}
 
 function reference(drawing, text, grounding) {
   const ref = key(text).match(/^([а-я]+)(?:\s*#?\s*(\d{1,3}))?$/u);
@@ -32,7 +42,7 @@ function reference(drawing, text, grounding) {
 
 function separatePoint(drawing, start, dx, dy) {
   let { x, y } = start;
-  while (drawing.objects.some((node) => Math.abs(node.x - x) < 112 && Math.abs(node.y - y) < 100)) { x += dx; y += dy; }
+  while (drawing.objects.some((node) => Math.abs(node.x - x) < radiusOf(node) + 72 && Math.abs(node.y - y) < radiusOf(node) + 60)) { x += dx; y += dy; }
   return { x, y };
 }
 
@@ -62,10 +72,11 @@ function newShape(scene, name, direction, anchor, grounding, point = null) {
   ]), placed: tapped };
 }
 
-function connectDrawing(scene, pair, grounding) {
+function connectDrawing(scene, pair, grounding, selection) {
   const d = scene.drawing;
+  const selected = !pair && selectedObjects(d, selection);
   const refs = pair ? pair.map((part) => reference(d, part, grounding))
-    : d.focus.map((value) => ({ object: d.objects.find((node) => node.id === value) }));
+    : selected || d.focus.map((value) => ({ object: d.objects.find((node) => node.id === value) }));
   const error = refs.find((ref) => ref.error)?.error;
   if (error || refs.length !== 2 || refs.some((ref) => !ref.object)) return clarify("drawing", error || "Какие две фигуры соединить? Например: «Соедини круг 1 и квадрат 1».",
     "Нужны два однозначно определённых объекта; связи не изменены.");
@@ -76,9 +87,47 @@ function connectDrawing(scene, pair, grounding) {
   d.focus = [a.id, b.id];
   return reply("drawing", exists ? "Эти фигуры уже соединены." : `Соединил «${a.label}» и «${b.label}».`, [
     step("intent", "Соединить фигуры", "Добавление связи между существующими объектами."),
-    step("context", `${a.label} → ${b.label}`, pair ? "Фигуры найдены по именам и номерам." : "«Их» — пара объектов из последней операции на холсте."),
+    step("context", `${a.label} → ${b.label}`, pair ? "Фигуры найдены по именам и номерам."
+      : selected ? "«Их» — две выделенные фигуры." : "«Их» — пара объектов из последней операции на холсте."),
     step("result", exists ? "Связь уже есть" : "Связь сохранена", `${a.id} → ${b.id}`),
   ]);
+}
+
+function editDrawing(scene, size, move, grounding, selection) {
+  const d = scene.drawing;
+  const target = size ? size[1] || size[4] : move[1];
+  const explicit = target && !contextualTarget.test(target);
+  const refs = explicit ? [reference(d, target, grounding)] : selectedObjects(d, selection);
+  const error = refs?.find((ref) => ref.error)?.error;
+  if (error || refs?.length !== 1 || !refs[0].object) {
+    return clarify("drawing", error || "Выдели одну фигуру или укажи её имя с номером.", "Холст не изменён: для команды нужно выбрать одну фигуру.");
+  }
+  const object = refs[0].object;
+  const context = step("context", object.label, explicit ? "Фигура найдена по имени." : "Команда ссылается на выделенную фигуру.");
+  if (size) {
+    const positive = size[2] ? ["больше", "крупнее"].includes(size[2]) : size[3] === "увеличь";
+    const before = radiusOf(object);
+    const magnitude = size[5] ? Number(size[5]) : 25;
+    if (!magnitude || magnitude > (positive ? 200 : 90)) return clarify("drawing", "Укажи процент от 1 до 200 для увеличения или от 1 до 90 для уменьшения.", "Размер не изменён.");
+    const after = radiusOf({ radius: Math.round(before * (1 + (positive ? 1 : -1) * magnitude / 100)) });
+    if (after === before) return clarify("drawing", "Укажи больший шаг или другое направление изменения размера.", "Размер уже на пределе или шаг меньше единицы холста.");
+    object.radius = after;
+    return { ...reply("drawing", `Сделал «${object.label}» ${positive ? "больше" : "меньше"}.`, [
+      context, step("intent", "Изменить размер", `Относительное изменение: ${positive ? "+" : "−"}${magnitude}%.`),
+      step("result", "Размер изменён", `Габарит: ${2 * before} → ${2 * object.radius}. Центр и связи сохранены.`),
+    ]), keepView: true };
+  }
+  const shifts = { правее: [1, 0], вправо: [1, 0], левее: [-1, 0], влево: [-1, 0], выше: [0, -1], вверх: [0, -1], ниже: [0, 1], вниз: [0, 1] };
+  const [dx, dy] = shifts[move[2]];
+  const gap = move[3] ? Number(move[3]) : 64;
+  const x = object.x + dx * gap, y = object.y + dy * gap;
+  if (!gap || Math.abs(x) > 100000 || Math.abs(y) > 100000) return clarify("drawing", "Такое смещение выходит за пределы холста.", "Координаты не изменены.");
+  const from = `(${object.x}, ${object.y})`;
+  Object.assign(object, { x, y });
+  return { ...reply("drawing", `Переместил «${object.label}» ${move[2]}.`, [
+    context, step("intent", "Сдвинуть фигуру", `Направление: ${move[2]}, шаг: ${gap}.`),
+    step("result", "Координаты изменены", `${from} → (${x}, ${y}). Связи сохранены.`),
+  ]), keepView: true };
 }
 
 const diagramType = /^(?:(?:нарисуй|создай|построй|начерти)(?: мне)?\s+)?(?:диаграмму\s+)?(sequence(?: diagram)?|диаграмм[ауы] последовательности|последовательность|c4(?: c[123])?|c[- ]?level|с4(?: с[123])?|контекстную диаграмму)$/iu;
@@ -114,14 +163,16 @@ function addLinks(view, model, input) {
 
 export function isSceneCommand(text, scene, board) {
   const q = unlead(key(text));
-  return Boolean(diagramRequest(text)) || /^(?:нарисуй|начерти|добавь|соедини|свяжи)(?:\s|$)/u.test(q)
+  return Boolean(diagramRequest(text)) || editSize.test(q) || editPosition.test(q) || /^(?:нарисуй|начерти|добавь|соедини|свяжи)(?:\s|$)/u.test(q)
     || /^(?:участники|уровень|название|элементы|сообщения|связи)\s*:/u.test(q)
     || Boolean((scene?.draft || ["sequence", "c4"].includes(board)) && (/→|->/u.test(text) || /^(?:участвуют|участники) /u.test(q)
       || /^(?:[cс]?[123]|первый уровень|второй уровень|третий уровень|отмени схему)$/u.test(q)));
 }
 
-export function executeScene(scene, text, grounding = null, board = null, point = null) {
+export function executeScene(scene, text, grounding = null, board = null, point = null, selection = null) {
   const q = unlead(key(text));
+  const size = q.match(editSize), move = q.match(editPosition);
+  if (size || move) return editDrawing(scene, size, move, grounding, selection);
   if (q === "отмени схему" && scene.draft) {
     const { type } = scene.draft;
     scene.draft = null;
@@ -209,7 +260,7 @@ export function executeScene(scene, text, grounding = null, board = null, point 
   }
   const link = q.match(/^(?:соедини|свяжи)(?: (.+))?$/u);
   if (link) {
-    if (link[1] === "их") return connectDrawing(scene, null, grounding);
+    if (link[1] === "их" || !link[1] && selection?.length) return connectDrawing(scene, null, grounding, selection);
     const pair = link[1]?.split(/\s+(?:и|с)\s+/u);
     if (pair?.length === 2) return connectDrawing(scene, pair, grounding);
     return clarify("drawing", "Какие фигуры соединить? Например: «Соедини их» или «Соедини круг 1 и квадрат 1».", "Пара фигур не задана.");
@@ -257,12 +308,12 @@ export function sceneTurn(scene, result, text, grounding) {
   return turn;
 }
 
-export async function runSceneCommand(namespace, text, { board, point, inspect, current } = {}) {
+export async function runSceneCommand(namespace, text, { board, point, selection, inspect, current } = {}) {
   const state = current || (await sceneTransaction(namespace)).scene;
   if (!isSceneCommand(text, state, board)) return null;
   const grounding = await inspect?.(text);
   const next = await sceneTransaction(namespace, (draft) => {
-    const result = executeScene(draft, text, grounding, board, point);
+    const result = executeScene(draft, text, grounding, board, point, selection);
     if (!result) return null;
     draft.lastView = result.view;
     return sceneTurn(draft, result, text, grounding);
