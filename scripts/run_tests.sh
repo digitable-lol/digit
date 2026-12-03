@@ -123,6 +123,15 @@ for _win_var in USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA SYSTEMROOT T
   fi
 done
 
+# Opt-in knowledge smoke tests receive local fixture/executable paths only.
+KNOWLEDGE_FIXTURES=()
+for _fixture in DIGIT_TEST_BROWSER_BUILD DIGIT_TEST_CHROMIUM DIGIT_TEST_FLANG_MODULE \
+  DIGIT_TEST_LIVE_BUILD DIGIT_TEST_LIVE_WAV DIGIT_TEST_VOSK_MODEL DIGIT_TEST_VOICE_WAV; do
+  if [ -n "${!_fixture:-}" ]; then
+    KNOWLEDGE_FIXTURES+=("$_fixture=${!_fixture}")
+  fi
+done
+
 # ── Run in hermetic env ──────────────────────────────────────────────────────
 # env -i: start with empty environment, opt-in only what we need.
 # No credential var can leak — you'd have to explicitly add it here.
@@ -144,6 +153,7 @@ exec env -i \
   PATH="$PATH" \
   HOME="$HOME" \
   ${WIN_ENV[@]+"${WIN_ENV[@]}"} \
+  ${KNOWLEDGE_FIXTURES[@]+"${KNOWLEDGE_FIXTURES[@]}"} \
   TZ=UTC \
   LANG=C.UTF-8 \
   LC_ALL=C.UTF-8 \

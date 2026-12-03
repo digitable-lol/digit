@@ -13,7 +13,7 @@ function corpus() {
   return cached;
 }
 
-self.onmessage = async ({ data: { id, action, query, path, heading, offset } }) => {
+self.onmessage = async ({ data: { id, action, query, path, heading, offset, marker, direct } }) => {
   try {
     const docs = await corpus();
     let result;
@@ -22,6 +22,10 @@ self.onmessage = async ({ data: { id, action, query, path, heading, offset } }) 
     } else if (action === "section") {
       const parts = docs[path]?.sections[heading] || [];
       result = { heading, passages: parts.slice(offset, offset + 8), offset, limit: 8, more: offset + 8 < parts.length };
+    } else if (action === "citation") {
+      const parts = docs[path]?.sections[heading] || [];
+      const index = marker ? parts.findIndex((text) => text.includes(marker)) : -1;
+      result = index < 0 ? null : { title: docs[path].title, text: parts.slice(index, index + 4).join("\n") };
     } else {
       const terms = [...new Set(words(query))].slice(0, 10);
       let best = null;
@@ -29,11 +33,17 @@ self.onmessage = async ({ data: { id, action, query, path, heading, offset } }) 
       for (const [url, document] of Object.entries(docs)) {
         for (const [section, passages] of Object.entries(document.sections)) {
           for (const text of passages) {
+            if (direct) {
+              const opening = key(text).replace(/^[\s>*]+/u, "").replaceAll("**", "");
+              // A definition must start with the whole term and a separator,
+              // not just mention it somewhere in a heading or paragraph.
+              if (!opening.startsWith(phrased + " — ") && !opening.startsWith(phrased + " – ")) continue;
+            }
             const target = new Set(words(section + " " + text));
             if (!terms.length || !terms.every((term) => target.has(term))) continue;
             const score = (key(text).includes(phrased) ? 5 : 0) + (key(section).includes(phrased) ? 2 : 0)
               + Math.min(1, text.length / 180) - Math.max(0, text.length - 400) / 4000;
-            if (!best || score > best.score) best = { path: url, title: document.title, heading: section, text, score };
+            if (!best || score > best.score) best = { path: url, title: document.title, heading: section, text, score, terms };
           }
         }
       }

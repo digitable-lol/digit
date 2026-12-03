@@ -95,18 +95,23 @@
     </aside>
     <section class="canvas" aria-label="Полотно графа">
       <header class="canvas-head">
-        <h1>Граф знаний</h1>
+        <h1 id="canvas-title">Граф знаний</h1>
         <div class="canvas-actions">
           <span id="counts" class="muted" aria-live="polite"></span>
+          <button id="exit-decision" type="button" hidden>К графу знаний</button>
           <button id="expand-all" type="button" aria-pressed="false" hidden>Раскрыть всё</button>
           <button id="graph-overview" type="button" aria-pressed="false">Весь граф</button>
         </div>
       </header>
       <p id="graph-summary" class="muted" hidden></p>
+      <p id="decision-summary" class="muted" hidden>Выбери шаг: в инспекторе видны признаки, контекст, источник и итог.</p>
       <p id="graph-feedback" class="feedback" role="status"></p>
       <div id="viewport" aria-label="Узлы. Выберите узел, чтобы увидеть подробности.">
         <div id="stage">
-          <svg id="edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"></svg>
+          <svg id="edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+            <defs><marker id="decision-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M 0 0 L 6 3 L 0 6 Z"/></marker></defs>
+            <g id="edge-lines"></g>
+          </svg>
           <div id="nodes"></div>
         </div>
         <div id="empty" hidden>

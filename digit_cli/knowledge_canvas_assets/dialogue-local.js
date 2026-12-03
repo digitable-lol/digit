@@ -77,3 +77,44 @@ export function domainDefinition(subject) {
     source: { label: "Источник: курс об инженерном лидерстве", url: leadSource },
     understood: [exact ? "Определение из Courses" : "Похожий термин из Courses"] };
 }
+
+const categoryPage = "/post/mathematics/09-category-theory-basics/";
+// Small, source-bound knowledge index. Answers are edited summaries, not quotes.
+const concepts = [
+  { id: "category-theory", label: "Теория категорий", names: ["теория категорий"],
+    definition: [categoryPage, "Мини-итог", "Категория — объекты, стрелки",
+      "Теория категорий изучает объекты и морфизмы между ними, то есть стрелки, которые можно составлять. Она сравнивает разные структуры через общие свойства их стрелок и композиции."] },
+  { id: "category", label: "Категория", names: ["категория", "категория в теории категорий"],
+    bareContext: ["category-theory", "category"],
+    definition: [categoryPage, "Определение категории", "Категория C состоит из:",
+      "Категория — это объекты, стрелки (морфизмы) между ними, правило композиции и тождественная стрелка для каждого объекта. Композиция ассоциативна, а тождественные стрелки при композиции ничего не меняют."],
+    examples: [categoryPage, "Восемь категорий, из которых надо собрать интуицию", "| Set | множества | функции |",
+      "Примеры категорий: Set — множества и функции; Rel — множества и отношения; Vect — векторные пространства и линейные отображения; Type — типы и чистые функции. Это примеры, а не исчерпывающий список."] },
+  { id: "theory", label: "Теория", names: ["теория"],
+    definition: ["/post/logic/11-scientific-and-engineering-reasoning/", "8. Гипотеза у Челпанова и современная оговорка", "а развитая система объяснений",
+      "В научном смысле теория — согласованная система объяснений и моделей, которая опирается на свидетельства и может уточняться. Например, она связывает наблюдения и помогает получать проверяемые выводы."] },
+  { id: "turing", label: "Алан Тьюринг", names: ["тьюринг", "алан тьюринг"],
+    definition: ["/post/computer-science/01-what-is-computation/", "Машина Тьюринга: минимальная модель, которая может всё", "Тьюринг буквально анализировал",
+      "Алан Тьюринг — математик и один из основателей теории вычислений. Он предложил модель вычислительной машины, чтобы точно описать, какие задачи в принципе может решить алгоритм."] },
+  { id: "mathematics", label: "Математика", names: ["математика"],
+    definition: ["/post/mathematics/00-overview/", "Что мы понимаем под «математикой для программиста»", "Discrete Mathematics",
+      "Математика изучает числа, формы, структуры и закономерности и обосновывает выводы доказательствами. В треке для программистов упор на дискретную математику, теорию вычислений, линейную алгебру и вероятность."] },
+];
+
+export function courseConcept(subject, grounding, previous, mode) {
+  const raw = words(subject);
+  if (!raw.length) return null;
+  const tokens = (grounding?.tokens || []).slice(-raw.length);
+  const forms = raw.map((word, i) => readings(words(tokens[i]?.word || "")[0] === word ? tokens[i] : null, word));
+  const matches = (name) => {
+    const alias = words(name);
+    return alias.length === forms.length && alias.every((word, i) => forms[i].has(word));
+  };
+  const concept = concepts.find(({ names }) => names.some(matches));
+  if (!concept) return null;
+  const context = concept.bareContext && raw.length === 1;
+  if (context && !concept.bareContext.includes(previous?.concept)) return { ambiguous: concept.label };
+  if (!concept[mode]) return null;
+  const [path, heading, marker, reply] = concept[mode];
+  return { id: concept.id, label: concept.label, path, heading, marker, reply, context: context ? previous : null };
+}

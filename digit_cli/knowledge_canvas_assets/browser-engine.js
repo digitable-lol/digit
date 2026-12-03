@@ -86,6 +86,7 @@
   };
 
   const notes = () => store("notes", (items) => items.getAll());
+  const recentTurn = async () => (await store("dialogue", (items) => items.openCursor(null, "prev")))?.value;
   const noteOption = (note) => ({ label: "Источник: " + note.source, node: "definition:" + note.id });
   async function define(term, definition, source) {
     if (!term.trim() || !definition.trim() || term.length > 120 || definition.length > 4000) throw new Error("Укажи название и определение.");
@@ -95,28 +96,53 @@
       topic: term === nameTerm ? definition : term, options: [noteOption({ ...note, id })] };
   }
 
-  async function findSubject(d, text, explicit) {
+  async function findSubject(d, text, explicit, grounding, trace, mode = "definition") {
     const subject = key(text).replace(/^[«"`]+|[»"`]+$/gu, "");
-    const memory = (await notes()).reverse();
-    const own = memory.find((note) => note.term === nameTerm);
-    if (own && key(own.definition) === subject) return { status: "identity", reply: `${own.definition} — твоё имя.`,
-      topic: own.definition, options: [noteOption(own)] };
-    const found = memory.find((note) => note.term && key(note.term) === subject);
-    if (found) return { status: "definition", reply: found.body, topic: found.term, options: [noteOption(found)], understood: ["Вопрос о понятии"] };
-    const domain = (await localDialogue()).domainDefinition(subject);
-    if (domain && (explicit || domain.topic === subject)) return domain;
+    const knowledge = await localDialogue();
+    if (mode === "definition") {
+      const memory = (await notes()).reverse();
+      const own = memory.find((note) => note.term === nameTerm);
+      if (own && key(own.definition) === subject) return { status: "identity", reply: `${own.definition} — твоё имя.`,
+        topic: own.definition, options: [noteOption(own)] };
+      const found = memory.find((note) => note.term && key(note.term) === subject);
+      if (found) return { status: "definition", reply: found.body, topic: found.term, options: [noteOption(found)], understood: ["Вопрос о понятии"] };
+      const domain = knowledge.domainDefinition(subject);
+      if (domain && (explicit || domain.topic === subject)) return domain;
+    }
+    const concept = knowledge.courseConcept(subject, grounding, await recentTurn(), mode);
+    if (concept?.ambiguous) {
+      if (!explicit) return null;
+      trace.push({ kind: "context", title: "Значение не уточнено", detail: `«${concept.ambiguous}» имеет несколько значений. Предыдущая реплика не задаёт нужную область.` });
+      return { status: "clarify", reply: "Ты про категории в математике или про группы, на которые делят предметы?" };
+    }
+    if (concept) {
+      if (concept.context) trace.push({ kind: "context", title: "Контекст предыдущей реплики",
+        detail: `«${concept.context.text}» → ${concept.label} в теории категорий.`, excerpt: concept.context.reply });
+      const evidence = await corpus("citation", { path: concept.path, heading: concept.heading, marker: concept.marker });
+      if (evidence) return { status: mode === "examples" ? "examples" : "definition", concept: concept.id, topic: concept.label,
+        reply: concept.reply, understood: [mode === "examples" ? "Примеры из Courses" : "Объяснение по Courses"],
+        source: { label: evidence.title, url: origin + concept.path },
+        proof: { title: concept.heading, detail: "Краткое объяснение по этому разделу Courses.", excerpt: short(evidence.text, 1800) } };
+      trace.push({ kind: "check", title: "Источник не подтверждён", detail: `Проверяемый фрагмент в разделе «${concept.heading}» отсутствует.` });
+    }
+    if (mode === "examples") return { status: "clarify", reply: `Не нашёл подтверждённых примеров для «${subject}». Уточни область или найди материалы в Courses.` };
     const card = matchTopic(d, subject);
-    if (card) return { status: "definition", reply: `Из курса «${card.title}»: ${card.description}`,
+    if (card) return { status: "evidence", reply: `Описание материала «${card.title}» (не определение термина): ${card.description}`,
       understood: ["Описание из Digitable Courses"], source: { label: "Источник: Digitable Courses", url: card.url }, options: [option(card)] };
     if (!explicit) return null;
-    return (await evidence(subject)) || { status: "definition", reply: `Для «${subject}» пока нет подтверждённого ответа.`, offer_term: subject };
+    const result = await evidence(subject, true);
+    if (!result) trace.push({ kind: "check", title: "Прямое определение не найдено",
+      detail: `В локальных заметках и Courses нет подтверждённого определения для «${subject}». Простое совпадение слов не считается ответом.` });
+    return result || { status: "clarify", reply: `Для «${subject}» пока нет подтверждённого ответа.`, offer_term: subject };
   }
 
-  async function evidence(query) {
-    const hit = await corpus("search", { query });
+  async function evidence(query, direct = false) {
+    const hit = await corpus("search", { query, direct });
     if (!hit) return null;
-    return { status: "evidence", reply: `Фрагмент из раздела «${hit.heading}»: ${short(hit.text, 480)}`,
-      source: { label: hit.title, url: origin + hit.path }, understood: ["Поиск по текстам Courses"] };
+    return { status: "evidence", reply: `${direct ? "Определение" : "Фрагмент"} из раздела «${hit.heading}»: ${short(hit.text, 480)}`,
+      source: { label: hit.title, url: origin + hit.path }, understood: [direct ? "Прямое определение в Courses" : "Поиск по текстам Courses"],
+      proof: { title: hit.heading, detail: `Поисковые слова: ${hit.terms.join(", ")}. ${direct ? "Фрагмент начинается с определения термина." : "Совпадение по словам, не проверка факта."}`,
+        excerpt: short(hit.text, 750) } };
   }
 
   const shapes = { круг: ["circle", true], окружность: ["circle", false], квадрат: ["square", true] };
@@ -162,46 +188,55 @@
   }
 
   async function answer(text, d, voice) {
-    const result = await route(text, d, voice);
-    if (result.status === "confirm-voice") return result;
-    if (!/[а-яё]/iu.test(text) || !window.Az) return result;
-    try {
+    let grounding, definitions = [];
+    if (/[а-яё]/iu.test(text) && window.Az) try {
       const { inspectUtterance } = await import("./utterance-evidence.js");
-      const definitions = (await notes()).filter((note) => note.term);
-      const grounding = await inspectUtterance(text, d.entries.map((entry) => ({
+      definitions = (await notes()).filter((note) => note.term);
+      grounding = await inspectUtterance(text, d.entries.map((entry) => ({
         ...entry, source: entry.group === "courses" ? "Digitable Courses" : "Каталог Digit",
       })), definitions.map((note) => ({
         title: note.term, node: `definition:${note.id}`, source: note.source,
       })));
-      const { socialTurn, unfinishedVoice } = await localDialogue();
-      const social = result.status === "clarify" && socialTurn(text, grounding);
-      if (social) return { ...social, grounding };
-      if (voice && result.status === "clarify" && unfinishedVoice(text, grounding)) {
-        return { status: "voice-fragment", grounding };
-      }
-      const targets = new Set(grounding?.tokens.flatMap((token) =>
-        token.readings.flatMap((reading) => reading.targets.map((target) => target.node))));
-      const personal = new Map(definitions.map((note) => ["definition:" + note.id, note]));
-      const candidates = [...targets].filter((node) => personal.has(node)).slice(0, 5).map((node) => ({
-        label: personal.get(node).term + " · " + personal.get(node).source, node,
-      }));
-      return { ...result, grounding, ...(result.status === "clarify" && candidates.length ? {
-        reply: "Не понял вопрос целиком. Нашёл только эти связанные заметки:",
-        options: candidates,
-      } : {}) };
     } catch (error) {
       console.warn("Digit: unavailable language evidence", error);
-      return { ...result, grounding: { grammar: "Разбор сейчас недоступен", tokens: [] } };
+      grounding = { grammar: "Разбор сейчас недоступен", tokens: [] };
     }
+    const trail = [];
+    const { socialTurn, unfinishedVoice } = await localDialogue();
+    const social = socialTurn(text, grounding);
+    let result = social || await route(text, d, voice, grounding, trail);
+    if (result.status === "confirm-voice") return result;
+    if (voice && result === unknown && unfinishedVoice(text, grounding)) return { status: "voice-fragment", grounding };
+    const targets = new Set(grounding?.tokens.flatMap((token) =>
+      token.readings.flatMap((reading) => reading.targets.map((target) => target.node))));
+    const personal = new Map(definitions.map((note) => ["definition:" + note.id, note]));
+    const candidates = [...targets].filter((node) => personal.has(node)).slice(0, 5).map((node) => ({
+      label: personal.get(node).term + " · " + personal.get(node).source, node,
+    }));
+    if (result === unknown && candidates.length) result = { ...unknown,
+      reply: "Не понял вопрос целиком. Нашёл только эти связанные заметки:", options: candidates };
+    const { proof, ...reply } = result;
+    const decision = [{ kind: "input", title: text, detail: voice ? "Распознанная реплика с микрофона." : "Введённый текст." },
+      { kind: "language", title: grounding?.grammar || "Без разбора Flang",
+        detail: [grounding?.detail, grounding ? "Разбор даёт языковые признаки, но сам не выбирает ответ." : "Языковых признаков для этой реплики нет."].filter(Boolean).join(" · ") }];
+    if (!trail.length) decision.push({ kind: "intent", title: social?.understood.join(" · ") || "Нет однозначного действия",
+      detail: social ? "Сработало правило речевого контакта: по словам и их леммам, независимо от полноты синтаксического дерева."
+        : "Ни одно правило диалога или навыка не выбрало действие." });
+    decision.push(...trail);
+    if (result.source || result.options?.length) decision.push({ kind: "source", title: proof?.title || result.source?.label || "Связанные записи",
+      detail: proof?.detail || (result.source ? "Источник выбранной справочной записи." : result.options.map((item) => item.label).join(" · ")),
+      excerpt: proof?.excerpt, ref: result.source });
+    decision.push({ kind: "result", title: result.status === "clarify" ? "Уточнение или отказ" : "Ответ Digit", detail: result.reply });
+    return { ...reply, grounding, decision };
   }
 
-  async function route(text, d, voice) {
+  async function route(text, d, voice, grounding, trace) {
     const q = key(text).replace(/^а /, "");
     if (voice && /^запомни(?:[ :：]|$)/u.test(q)) {
       return { status: "confirm-voice", reply: "Чтобы сохранить запись, проверь текст и нажми «Отправить»." };
     }
     const routes = [
-      [/^запомни\s*[:：]\s*([\s\S]+)$/iu, async ([, value]) => {
+      ["Запись в память", /^запомни\s*[:：]\s*([\s\S]+)$/iu, async ([, value]) => {
         const name = value.match(/^(?:(?:меня зовут|мо[её] имя)\s*(?:[-–—:]\s*)?|я\s*(?:[-–—]\s*)?это\s+)([\p{L} -]{2,80})[.!]?$/iu)
           || value.match(/^([\p{L} -]{2,80}?)\s*[-–—]\s*это я[.!]?$/iu);
         if (name) return define(nameTerm, name[1].trim(), sourceDefault);
@@ -209,33 +244,39 @@
         return title && body ? define(title.trim(), body.trim(), sourceDefault)
           : { status: "clarify", reply: "Напиши «Запомни: понятие — определение» или «Запомни: меня зовут …»." };
       }, text.trim()],
-      [/^(?:как меня зовут|какое у меня имя|мое имя|что такое я|чье это имя)$/u, async ([question]) => {
+      ["Проверка имени", /^(?:как меня зовут|какое у меня имя|мое имя|что такое я|чье это имя)$/u, async ([question]) => {
         const own = (await notes()).reverse().find((item) => item.term === nameTerm);
         if (!own) return { status: "identity", reply: "Твоего имени я пока не знаю." };
         if (question === "чье это имя") {
-          const previous = (await store("dialogue", (items) => items.getAll())).at(-1);
+          const previous = await recentTurn();
           if (!previous?.topic || key(previous.topic) !== key(own.definition)) return { status: "identity", reply: "О каком имени ты спрашиваешь?" };
         }
         return { status: "identity", reply: `Тебя зовут ${own.definition}.`, topic: own.definition, options: [noteOption(own)] };
       }],
-      [/^(?:нарисуй|начерти)(?: мне)? (?:простой |простую )?(круг|окружность|квадрат)$/u, ([, shape]) => ({
+      ["Генерация SVG", /^(?:нарисуй|начерти)(?: мне)? (?:простой |простую )?(круг|окружность|квадрат)$/u, ([, shape]) => ({
         status: "drawing", reply: `Вот ${shape}.`, understood: ["Рисование · SVG"], drawing: { shape: shapes[shape][0], filled: shapes[shape][1] },
       })],
-      [/^(?:посчитай[ :]+)?(-?\d+(?:[.,]\d+)?)\s*([+\-*/×÷])\s*(-?\d+(?:[.,]\d+)?)(?:\s*=)?$/u,
+      ["Вычисление", /^(?:посчитай[ :]+)?(-?\d+(?:[.,]\d+)?)\s*([+\-*/×÷])\s*(-?\d+(?:[.,]\d+)?)(?:\s*=)?$/u,
         ([, left, op, right]) => {
           const answer = operators[({ "×": "*", "÷": "/" })[op] || op](Number(left.replace(",", ".")), Number(right.replace(",", ".")));
           return { status: "calculation", reply: Number.isFinite(answer) ? `${left} ${op} ${right} = ${Number(answer.toPrecision(14))}` : "Результат не определён.",
             understood: ["Арифметика"] };
         }],
-      [/^(?:найди|поищи) в (?:курсах|материалах)[ :]+(.+)$/u, async ([, query]) => (await evidence(query)) || unknown],
-      [/^(?:верно|правда|следует) ли\s*,\s*что (.+)$/u, ([, statement]) => infer(statement)],
-      [/^(?:что такое|кто такой|кто такая|что за) (.+)$/u, ([, subject]) => findSubject(d, subject, true)],
-      [/^(.+?) (?:что такое|кто такой|кто такая) (.+)$/u, ([, first, subject]) =>
-        first === subject ? findSubject(d, subject, true) : null],
-      [/^(.+?)(?:\s*[-–—]\s*|\s+)(?:это|что это)$/u, ([, subject]) => findSubject(d, subject, true)],
-      [/^(?:какие навыки есть|какие навыки|что ты умеешь)$/u, () => ({ status: "catalog", reply: "Навыки и утилиты лежат в каталоге.",
+      ["Поиск по Courses", /^(?:найди|поищи) в (?:курсах|материалах)[ :]+(.+)$/u, async ([, query]) => (await evidence(query)) || { status: "clarify", reply: "В текстах Courses нет совпадений по запросу." }],
+      ["Проверка утверждения", /^(?:верно|правда|следует) ли\s*,\s*что (.+)$/u, ([, statement]) => infer(statement)],
+      ["Запрос определения", /^(?:что такое|кто такой|кто такая|что за|определение) (.+)$/u,
+        ([, subject]) => findSubject(d, subject, true, grounding, trace)],
+      ["Запрос определения", /^(.+?) (?:что такое|кто такой|кто такая) (.+)$/u, ([, first, subject]) =>
+        first === subject ? findSubject(d, subject, true, grounding, trace) : null],
+      ["Запрос определения", /^(.+?)(?:\s*[-–—]\s*|\s+)(?:это|что это)$/u,
+        ([, subject]) => findSubject(d, subject, true, grounding, trace)],
+      ["Запрос примеров", /^(?:какие бывают|примеры|какие есть) (.+)$/u,
+        ([, subject]) => findSubject(d, subject, true, grounding, trace, "examples")],
+      ["Запрос примеров", /^какие (.+) бывают$/u,
+        ([, subject]) => findSubject(d, subject, true, grounding, trace, "examples")],
+      ["Список навыков", /^(?:какие навыки есть|какие навыки|что ты умеешь)$/u, () => ({ status: "catalog", reply: "Навыки и утилиты лежат в каталоге.",
         options: d.groups.map(({ title, node }) => ({ label: title, node })) })],
-      [/^(?:найди|покажи|открой) ([\p{L}]+)(?:[: ]+(.+))?$/u, ([, word, query = ""]) => {
+      ["Поиск по каталогу", /^(?:найди|покажи|открой) ([\p{L}]+)(?:[: ]+(.+))?$/u, ([, word, query = ""]) => {
         const category = aliases[word];
         if (!category) return null;
         const creative = category === "skills" && /рисован|дизайн|иллюстрац/u.test(query);
@@ -244,21 +285,27 @@
         return { status: "catalog", reply: result.total ? `Нашёл ${result.total} записей.` : "Совпадений нет.",
           options: [...result.entries.slice(0, 6).map(option), { label: "Открыть раздел", node: `catalog:${group}` }] };
       }],
-      [/^(?:открой навык )?[«"`]?([a-z0-9-]+)[»"`]?$/u, ([, name]) => {
+      ["Открытие навыка", /^(?:открой навык )?[«"`]?([a-z0-9-]+)[»"`]?$/u, ([, name]) => {
         const card = d.cards[`bundled:${name}`];
         return card ? { status: "catalog", reply: `Открываю навык «${card.title}».`, catalog_node: card.node, options: [option(card)] } : null;
       }],
     ];
-    for (const [pattern, handler, input = q] of routes) {
+    for (const [label, pattern, handler, input = q] of routes) {
       const match = input.match(pattern);
       if (match) {
         const result = await handler(match);
-        if (result) return result;
+        if (result) {
+          trace.unshift({ kind: "intent", title: label, detail: match.slice(1).filter(Boolean).join(" · ") || match[0] });
+          return result;
+        }
       }
     }
     if (/^[\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+){0,3}$/u.test(q)) {
-      const direct = await findSubject(d, q, false);
-      if (direct) return direct;
+      const direct = await findSubject(d, q, false, grounding, trace);
+      if (direct) {
+        trace.unshift({ kind: "intent", title: "Точное название понятия", detail: q });
+        return direct;
+      }
     }
     return unknown;
   }

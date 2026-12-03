@@ -17,7 +17,10 @@ const labels = {
   server: "MCP-сервер", tool: "Инструмент", run: "Запуск", "mcp-run": "Вызов MCP",
   "catalog-group": "Каталог", "catalog-entry": "Справочник", "catalog-section": "Раздел", "catalog-preview": "Справочник",
   "course-evidence": "Полный текст",
+  decision: "Шаг решения",
 };
+const decisionLabels = { input: "Реплика", language: "Языковой разбор", intent: "Намерение",
+  context: "Контекст", check: "Проверка", source: "Основание", result: "Результат" };
 const outcomes = {
   preview: "Предпросмотр", pending: "Ожидает результата", applied: "Выполнен",
   done: "Выполнен", error: "Ошибка", active: "Действует", candidate: "Предложено",
@@ -38,6 +41,7 @@ let fullCatalog = null;
 let allExpanded = false;
 let textBranch = null;
 let openingCatalog = 0;
+let activeDecision = null;
 $("app").hidden = false;
 
 function restorePositions() {
@@ -50,6 +54,7 @@ function restorePositions() {
 }
 
 function rememberPosition(node) {
+  if (node.kind === "decision") return;
   positions.set(node.id, { x: node.x, y: node.y });
   try {
     localStorage.setItem("digit-canvas:" + graph.layout_id, JSON.stringify([...positions]));
@@ -88,6 +93,18 @@ function build() {
     nodes.set(id, { id, kind, title, entry, ...position });
   }
   const edge = (from, to) => edges.push({ from, to });
+  if (activeDecision) {
+    const steps = activeDecision.turn.decision;
+    const columns = Math.min(3, Math.max(1, Math.floor((viewport.clientWidth - 36) / 230)));
+    for (const [index, step] of steps.entries()) {
+      const row = Math.floor(index / columns);
+      const column = row % 2 ? columns - 1 - index % columns : index % columns;
+      add(`decision:${index}`, "decision", step.title, { ...step, index }, column * 242, row * 104);
+      if (index) edge(`decision:${index - 1}`, `decision:${index}`);
+    }
+    workspace.style.setProperty("--decision-height", `${steps.length * 104 + 56}px`);
+    return;
+  }
   const facts = new Map();
   let noteY = 0;
   for (const note of graph.notes) {
@@ -237,7 +254,17 @@ function drawEdges() {
     const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
     line.dataset.from = from;
     line.dataset.to = to;
-    if (b.y < a.y && a.kind.startsWith("catalog-") && b.kind.startsWith("catalog-")) {
+    if (a.kind === "decision") {
+      line.classList.add("decision-edge");
+      line.setAttribute("marker-end", "url(#decision-arrow)");
+      if (a.y === b.y) {
+        const backwards = b.x < a.x;
+        line.setAttribute("d", `M ${backwards ? a.x : x1} ${y1} L ${backwards ? b.x + box.width + 3 : b.x - 3} ${y2}`);
+      } else {
+        const x = a.x + box.width / 2, nextX = b.x + box.width / 2;
+        line.setAttribute("d", `M ${x} ${a.y + box.height} L ${x} ${a.y + box.height + 16} L ${nextX} ${b.y - 3}`);
+      }
+    } else if (b.y < a.y && a.kind.startsWith("catalog-") && b.kind.startsWith("catalog-")) {
       const start = a.x + box.width / 2;
       const end = b.x + box.width / 2;
       const middle = (a.y + b.y + box.height) / 2;
@@ -248,7 +275,7 @@ function drawEdges() {
     if (from === selected || to === selected) line.classList.add("focused");
     list.push(line);
   }
-  $("edges").replaceChildren(...list);
+  $("edge-lines").replaceChildren(...list);
 }
 
 function moveNode(node) {
@@ -266,6 +293,10 @@ function draw() {
     button.dataset.kind = node.kind;
     button.setAttribute("aria-pressed", String(node.id === selected));
     let caption = labels[node.kind];
+    if (node.kind === "decision") {
+      button.dataset.step = node.entry.kind;
+      caption = `${node.entry.index + 1} · ${decisionLabels[node.entry.kind]}`;
+    }
     if (node.kind === "catalog-group" || node.kind === "catalog-section") caption += " · " + node.entry.count;
     if (node.kind === "sentence") {
       button.dataset.reading = node.entry.status;
@@ -351,6 +382,7 @@ function button(text, fn) {
 }
 
 async function openCatalogEntry(id, errorTarget) {
+  if (activeDecision) closeDecision(false);
   const request = ++openingCatalog;
   if (id.startsWith("catalog:")) {
     select(id);
@@ -623,7 +655,33 @@ function select(id) {
   drawEdges();
   details.replaceChildren(element("span", labels[node.kind], "muted"), element("h3", node.title));
   const entry = node.entry;
-  if (node.kind === "note") {
+  if (node.kind === "decision") {
+    details.firstChild.textContent = `${entry.index + 1} из ${activeDecision.turn.decision.length} · ${decisionLabels[entry.kind]}`;
+    if (entry.detail) panelText(entry.detail);
+    if (entry.kind === "language" && activeDecision.turn.grounding) {
+      const list = element("ul", "", "decision-reading");
+      for (const token of activeDecision.turn.grounding.tokens) {
+        const readings = [...new Set(token.readings.map((item) => `${item.lemma} [${item.pos}${item.case === "*" ? "" : `, ${item.case}`}]`))];
+        list.append(element("li", `${token.word} → ${readings.join("; ") || "нет словарного чтения"}`));
+      }
+      details.append(list);
+    }
+    if (entry.excerpt) details.append(element("pre", entry.excerpt));
+    if (entry.ref?.url.startsWith("https://")) {
+      const link = element("a", entry.ref.label, "reply-source");
+      link.href = entry.ref.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      details.append(link);
+    }
+    const nav = element("div", "", "turn-options");
+    for (const [delta, title] of [[-1, "Предыдущий шаг"], [1, "Следующий шаг"]]) {
+      const next = `decision:${entry.index + delta}`;
+      if (nodes.has(next)) nav.append(button(title, () => { select(next); nodes.get(next).button.focus(); }));
+    }
+    details.append(nav);
+    if (matchMedia("(max-width: 650px)").matches) inspector.scrollIntoView({ block: "nearest" });
+  } else if (node.kind === "note") {
     details.append(element("pre", entry.body));
     if (!entry.flang) { panelText("Для этой заметки нет разбора flang."); return; }
     const list = element("div", "", "sentence-list");
@@ -716,6 +774,41 @@ function renderDrawing(drawing) {
   return preview;
 }
 
+function showDecision(turn, opener) {
+  if (!activeDecision) activeDecision = { baseView: { ...view }, baseSelection: selected };
+  Object.assign(activeDecision, { turn, opener });
+  $("close-inspector").click();
+  workspace.dataset.trace = "true";
+  $("canvas-title").textContent = "Как Digit решил";
+  $("exit-decision").hidden = false;
+  $("decision-summary").hidden = false;
+  build();
+  draw();
+  fit();
+  nodes.get("decision:0")?.button.focus({ preventScroll: true });
+  if (matchMedia("(max-width: 650px)").matches) $("canvas-title").scrollIntoView({ block: "start" });
+}
+
+function closeDecision(restoreFocus = true) {
+  if (!activeDecision) return;
+  const { baseView, baseSelection, opener } = activeDecision;
+  activeDecision = null;
+  $("close-inspector").click();
+  workspace.dataset.trace = "false";
+  $("canvas-title").textContent = "Граф знаний";
+  $("exit-decision").hidden = true;
+  $("decision-summary").hidden = true;
+  build();
+  draw();
+  if (nodes.has(baseSelection)) select(baseSelection);
+  Object.assign(view, baseView);
+  transform();
+  if (restoreFocus && opener?.isConnected) opener.focus();
+}
+
+$("exit-decision").addEventListener("click", () => closeDecision());
+window.addEventListener("resize", () => { if (activeDecision) { build(); draw(); fit(); } });
+
 function drawDialogue() {
   const history = $("dialogue-history");
   const turns = graph.dialogue || [];
@@ -759,6 +852,11 @@ function drawDialogue() {
     const actions = element("div", "", "turn-options");
     const status = element("p", "", "feedback");
     status.setAttribute("role", "status");
+    if (turn.decision?.length) {
+      const show = button("Как Digit решил", () => showDecision(turn, show));
+      show.classList.add("decision-button");
+      actions.append(show);
+    }
     if (window.digitCanvasVoice?.speak) {
       actions.append(button("Озвучить", () => window.digitCanvasVoice.speak(turn.reply, (message) => feedback(status, message))));
     }
@@ -776,6 +874,7 @@ function drawDialogue() {
           openCatalogEntry(option.node, status);
           return;
         }
+        if (activeDecision) closeDecision(false);
         const node = nodes.get(option.node);
         if (node) { select(node.id); focusNode(node); }
       }));
@@ -915,6 +1014,7 @@ $("close-inspector").addEventListener("click", () => {
 const panels = { dialogue: "dialogue-panel", text: "text-form", definition: "definition-form", mcp: "mcp-form" };
 function showTab(tab) {
   if (tab !== "dialogue") {
+    if (activeDecision) closeDecision(false);
     window.digitCanvasVoice?.cancel();
     window.digitLiveVoice?.stop();
   }
