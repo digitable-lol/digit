@@ -1,0 +1,81 @@
+"""Opt-in release test for the static browser build and its privacy boundary."""
+
+import os
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+
+def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
+    build = os.environ.get("DIGIT_TEST_BROWSER_BUILD")
+    executable = os.environ.get("DIGIT_TEST_CHROMIUM")
+    if not build or not executable:
+        pytest.skip("Set DIGIT_TEST_BROWSER_BUILD and DIGIT_TEST_CHROMIUM for the static release smoke")
+    assert (Path(build) / "index.html").is_file()
+    p = pytest.importorskip("playwright.sync_api")
+    handler = partial(SimpleHTTPRequestHandler, directory=build)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, p.sync_playwright() as driver:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        browser = driver.chromium.launch(executable_path=executable)
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            page = browser.new_page()
+            writes, requests, errors = [], [], []
+            page.on("request", lambda request: (requests.append(request.url), writes.append(request.url) if request.method != "GET" else None))
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            p.expect(page.get_by_text("Демо · данные в браузере")).to_be_visible()
+            p.expect(page.get_by_role("button", name="MCP", exact=True)).to_have_count(0)
+
+            def say(text):
+                page.get_by_label("Сообщение", exact=True).fill(text)
+                page.get_by_role("button", name="Отправить").click()
+                result = page.locator(".turn").last
+                p.expect(result).to_contain_text(text)
+                return result
+
+            hello = say("Привет, как дела?")
+            hello.get_by_text("Языковой разбор · Flang").click()
+            p.expect(hello).to_contain_text("привет → привет")
+            p.expect(say("Запомни: сталь — сплав железа")).to_contain_text("Сохранил")
+            ambiguity = say("Стали холоднее")
+            ambiguity.get_by_text("Языковой разбор · Flang").click()
+            p.expect(ambiguity).to_contain_text("сталь [сущ")
+            p.expect(ambiguity).to_contain_text("стать [глагол")
+            p.expect(ambiguity.get_by_role("button", name="сталь · Добавлено из диалога")).to_be_visible()
+            unknown = say("Взбумпф")
+            unknown.get_by_text("Языковой разбор · Flang").click()
+            p.expect(unknown).to_contain_text("нет словарного чтения")
+            p.expect(say("Нарисуй круг").get_by_role("img", name="Круг")).to_be_visible()
+            p.expect(say("Запомни: личный маячок — PRIVATE-SMOKE-77Z")).to_contain_text("Сохранил")
+            page.reload()
+            p.expect(say("Что такое личный маячок?")).to_contain_text("PRIVATE-SMOKE-77Z")
+            p.expect(say("Нарисуй квадрат").get_by_role("img", name="Квадрат")).to_be_visible()
+            p.expect(say("Найди в курсах трасса оборвалась").get_by_role("link")).to_have_attribute(
+                "href", "https://courses.digitable.life/post/ouroboros/00-overview/", timeout=20_000,
+            )
+            page.get_by_role("button", name="Текст", exact=True).click()
+            page.get_by_label("Русский текст").fill("Все люди смертны. Сократ — человек.")
+            page.get_by_role("button", name="Разобрать и сохранить").click()
+            p.expect(page.get_by_text("Заметка сохранена. Разобрано предложений: 2 из 2.")).to_be_visible()
+            page.get_by_role("button", name="Диалог", exact=True).click()
+            p.expect(say("Верно ли, что Сократ смертен?")).to_contain_text("Да, из записей следует")
+            page.get_by_role("button", name="Весь граф").click()
+            page.get_by_role("button", name="Раскрыть всё").click()
+            p.expect(page.locator("#graph-feedback")).to_contain_text("Развёрнуто 1906 записей")
+
+            another = browser.new_page()
+            another.goto(url)
+            p.expect(another.locator("#counts")).to_contain_text("Заметок: 0")
+            p.expect(another.locator("#dialogue-history")).to_be_empty()
+            assert not writes
+            assert all(request.startswith(url) and "PRIVATE-SMOKE-77Z" not in request for request in requests)
+            assert not errors
+        finally:
+            browser.close()
+            server.shutdown()
+            thread.join(timeout=3)

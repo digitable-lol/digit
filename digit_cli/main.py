@@ -10658,7 +10658,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "config", "console", "cron", "curator", "dashboard", "serve", "debug", "doctor",
         "dump", "egress", "fallback", "gateway", "hooks", "import", "import-agent", "insights",
         "gui", "desktop", "kanban", "kb", "login", "logout", "logs", "lsp", "mcp", "memory", "migrate", "moa",
-        "journey", "memory-graph", "learning",
+        "journey", "memory-graph", "learning", "knowledge",
         "model", "monitoring", "pairing", "pets", "plugins", "portal", "portrait", "profile",
         "project", "proxy",
         "prompt-size",
@@ -11829,6 +11829,12 @@ def main():
         _register_journey_cli(journey_parser)
     except Exception as _exc:
         logging.getLogger(__name__).debug("journey CLI wiring failed: %s", _exc)
+
+    from digit_cli.knowledge_graph import register_cli as _register_knowledge_cli
+
+    _register_knowledge_cli(subparsers.add_parser(
+        "knowledge", help="Экспериментальный граф знаний, навыков и запусков без LLM",
+    ))
 
     # =========================================================================
     # portrait command — цифровой портрет владельца, три слоя раздельно

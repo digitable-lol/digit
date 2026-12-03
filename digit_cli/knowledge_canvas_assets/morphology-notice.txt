@@ -1,0 +1,11 @@
+Az.js 0.2.3 — Denis Olshin, MIT; see LICENSE.txt.
+Original program: https://github.com/deNULL/Az.js
+
+Russian dictionary files: OpenCorpora contributors, revision 394551, compiled
+into pymorphy2 format and redistributed without changes from Az.js 0.2.3.
+OpenCorpora: https://opencorpora.org/
+Dictionary license: Creative Commons Attribution-ShareAlike 3.0 Unported.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Flang — Digitable (Marat Zimnurov), BSD-2-Clause; see ../FLANG-LICENSE.txt.
+Original program: https://github.com/digitable-lol/flang

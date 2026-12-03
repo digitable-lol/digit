@@ -1,0 +1,62 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from digit_cli.knowledge_canvas import Canvas
+from digit_cli.knowledge_graph import KnowledgeGraph
+from digit_cli.knowledge_inference import Source, check
+
+
+def _read(form, *, text="", status="read"):
+    return {"sentences": [{"status": status, "text": text, "forms": [form], "reasons": []}]}
+
+
+def test_inference_traces_a_chain_and_rejects_mismatched_variables():
+    target = _read("[1] живой(арго)")
+    fact, first_rule, second_rule, invalid = (
+        Source(f"note:{i}", f"Источник {i}", f"Цитата {i}") for i in range(4)
+    )
+    base = [(_read("[1] кот(арго)"), fact),
+            (_read("[1] все x: если кот(x), то млекопитающее(x)"), first_rule)]
+    assert check(target, base + [(_read("все x: если млекопитающее(x), то живой(y)"), invalid)])[0] == "unknown"
+    assert check(target, base + [(_read("все x: если млекопитающее(x), то живой(x)", status="unread"),
+                                   invalid)])[0] == "unknown"
+    chain = base + [(_read("[1] все x: если млекопитающее(x), то живой(x)"), second_rule)]
+    assert check(target, chain) == ("yes", [fact, first_rule, second_rule], "")
+    assert check(target, chain + [(_read("[1] не кот(арго)"), invalid)])[0:2] == (
+        "conflict", [fact, first_rule, second_rule, invalid],
+    )
+
+
+def test_real_flang_uses_current_definitions_and_cites_graph_nodes(tmp_path):
+    path = os.environ.get("DIGIT_TEST_FLANG_MODULE")
+    if not path:
+        pytest.skip("Set DIGIT_TEST_FLANG_MODULE to the real sandbox's argue-page.js")
+    canvas = Canvas(KnowledgeGraph(tmp_path / "graph.sqlite3"), Path(path))
+    assert "неизвестное слово" in canvas.answer("Земля — планета?")["reply"]
+    saved = canvas.answer("Запомни: Земля - это наша планета, третья от Солнца")
+    answer = canvas.answer("Земля — планета?")
+    assert answer["verdict"] == "yes"
+    assert answer["options"][0]["node"] == f"definition:{saved['definition_id']}"
+    assert "третья от Солнца" in answer["reply"]
+    assert canvas.action("remember", {"text": "Земля — планета."})["flang"]["sentences"][0]["status"] == "read"
+
+    rule = canvas.action("remember", {"text": "Все люди смертны.", "source": "Правило"})
+    question = "Верно ли, что Сократ смертен?"
+    assert "не следует ни это, ни обратное" in canvas.answer(question)["reply"]
+    canvas.action("remember", {"text": "Сократ — человек?", "source": "Вопрос, не факт"})
+    assert "не следует ни это, ни обратное" in canvas.answer(question)["reply"]
+    fact = canvas.action("remember", {"text": "Сократ — человек.", "source": "Посылка"})
+    answer = canvas.answer(question)
+    assert answer["verdict"] == "yes"
+    assert [option["node"] for option in answer["options"]] == [f"note:{fact['note_id']}", f"note:{rule['note_id']}"]
+    assert canvas.answer("Верно ли, что Сократ не смертен?")["verdict"] == "no"
+    canvas.action("remember", {"text": "Сократ не смертен.", "source": "Противоречащая запись"})
+    assert canvas.answer(question)["verdict"] == "conflict"
+
+    canvas.answer("Запомни: Арго — планета")
+    assert canvas.answer("Арго — планета?")["verdict"] == "yes"
+    variant = canvas.answer("Запомни: Арго — звезда")
+    assert "не следует ни это, ни обратное" in canvas.answer("Арго — планета?")["reply"]
+    assert canvas.answer("Арго — звезда?")["options"][0]["node"] == f"definition:{variant['definition_id']}"

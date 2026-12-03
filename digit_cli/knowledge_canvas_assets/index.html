@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="digit-canvas-token" content="__CANVAS_TOKEN__">
+  <title>Граф Digit</title>
+  <link rel="stylesheet" href="./canvas.css">
+  <script src="./canvas.js" defer></script>
+</head>
+<body data-mode="file">
+  <main class="file-start">
+    <span class="mark" aria-hidden="true">◇</span>
+    <h1>Граф знаний Digit</h1>
+    <p>Это файл интерфейса. Рабочее полотно открывается на локальном сервере Digit.</p>
+    <a class="primary" href="http://127.0.0.1:8767/">Открыть полотно</a>
+  </main>
+  <div id="app" hidden>
+  <header class="top">
+    <div class="brand"><span class="brand-glyph" aria-hidden="true">◇</span><strong>Digit</strong><span>Рабочее пространство</span></div>
+    <span class="local"><i></i> Локальный режим</span>
+  </header>
+  <main class="workspace">
+    <aside class="inputs" aria-label="Ввод для Digit">
+      <header class="panel-head"><h2>Работа с Digit</h2></header>
+      <nav class="tabs" aria-label="Режим ввода">
+        <button id="dialogue-tab" type="button" aria-pressed="true" aria-controls="dialogue-panel">Диалог</button>
+        <button id="text-tab" type="button" aria-pressed="false" aria-controls="text-form">Текст</button>
+        <button id="definition-tab" type="button" aria-pressed="false" aria-controls="definition-form">Понятие</button>
+        <button id="mcp-tab" type="button" aria-pressed="false" aria-controls="mcp-form">MCP</button>
+      </nav>
+      <section id="dialogue-panel" aria-label="Диалог">
+        <div id="dialogue-history" role="log" aria-live="polite"></div>
+        <div id="dialogue-empty">
+          <div class="assistant-symbol" aria-hidden="true">◇</div>
+          <h3>Напиши Digit</h3>
+          <p>Поздоровайся, передай ссылку или вызови сохранённый навык.</p>
+          <button type="button" id="greeting-example">Привет, как дела?</button>
+        </div>
+        <form id="dialogue-form">
+          <label for="message">Сообщение</label>
+          <textarea id="message" name="text" rows="2" maxlength="1200" placeholder="Например: Верно ли, что Земля — планета?" required></textarea>
+          <button class="primary" type="submit">Отправить</button>
+          <p class="feedback" aria-live="polite"></p>
+        </form>
+      </section>
+      <form id="text-form" hidden>
+        <label for="source">Источник</label>
+        <input id="source" name="source" maxlength="160" placeholder="Например, личная заметка">
+        <label for="note">Русский текст</label>
+        <textarea id="note" name="text" rows="8" maxlength="6000" required placeholder="Вставь заметку или фрагмент документа…"></textarea>
+        <button id="note-example" type="button" class="quiet">Вставить пример</button>
+        <button class="primary" type="submit">Разобрать и сохранить</button>
+        <p class="feedback" aria-live="polite"></p>
+        <p id="flang-hint" class="muted"></p>
+      </form>
+      <form id="definition-form" hidden>
+        <label for="definition-term">Понятие</label>
+        <input id="definition-term" name="term" maxlength="120" placeholder="Например, Земля" required>
+        <label for="definition-body">Определение</label>
+        <textarea id="definition-body" name="definition" rows="5" maxlength="4000" required></textarea>
+        <label for="definition-source">Источник определения</label>
+        <input id="definition-source" name="source" maxlength="160" placeholder="Название источника или ссылка">
+        <button class="primary" type="submit">Сохранить определение</button>
+        <p class="feedback" aria-live="polite"></p>
+      </form>
+      <form id="mcp-form" hidden>
+        <label for="mcp-name">Имя подключения</label>
+        <input id="mcp-name" name="name" maxlength="80" required placeholder="Мои утилиты">
+        <label for="mcp-url">URL сервера</label>
+        <input id="mcp-url" name="url" type="url" maxlength="2048" required placeholder="http://127.0.0.1:8000/mcp">
+        <button class="primary" type="submit">Подключить MCP</button>
+        <p class="muted">Streamable HTTP. Digit прочитает список инструментов и их схемы.</p>
+        <p class="feedback" aria-live="polite"></p>
+      </form>
+    </aside>
+    <section class="canvas" aria-label="Полотно графа">
+      <header class="canvas-head">
+        <h1>Граф знаний</h1>
+        <div class="canvas-actions">
+          <span id="counts" class="muted" aria-live="polite"></span>
+          <button id="expand-all" type="button" aria-pressed="false" hidden>Раскрыть всё</button>
+          <button id="graph-overview" type="button" aria-pressed="false">Весь граф</button>
+        </div>
+      </header>
+      <p id="graph-summary" class="muted" hidden></p>
+      <p id="graph-feedback" class="feedback" role="status"></p>
+      <div id="viewport" aria-label="Узлы. Выберите узел, чтобы увидеть подробности.">
+        <div id="stage">
+          <svg id="edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div id="nodes"></div>
+        </div>
+        <div id="empty" hidden>
+          <strong>Начни с источника</strong>
+          <p>Добавь текст, чтобы увидеть его разбор в графе.</p>
+          <button id="add-first" type="button">Добавить текст</button>
+        </div>
+      </div>
+      <div class="zoom" aria-label="Масштаб полотна">
+        <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
+        <span id="zoom-level">100%</span>
+        <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
+        <button id="fit" type="button">Вместить</button>
+      </div>
+    </section>
+    <aside id="inspector" class="inspector" aria-label="Подробности узла">
+      <header class="panel-head"><h2>Инспектор</h2><button id="close-inspector" type="button" aria-label="Закрыть инспектор" hidden>×</button></header>
+      <div id="details"><p class="muted">Выбери узел на полотне. Здесь появятся текст источника, разбор предложения или схема инструмента.</p></div>
+    </aside>
+  </main>
+  </div>
+</body>
+</html>
