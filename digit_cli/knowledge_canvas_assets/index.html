@@ -84,17 +84,12 @@
       <header class="canvas-head">
         <h1 id="canvas-title">Холст</h1>
         <div class="canvas-actions">
-          <select id="scene-switch" aria-label="Вид полотна">
-            <option value="drawing">Рисунок</option>
-            <option value="proof">Доказательство</option>
-            <option value="sequence">Sequence</option>
-            <option value="c4">C4</option>
-            <option value="knowledge">Граф знаний</option>
-          </select>
           <details id="tool-menu" class="tool-menu">
             <summary aria-label="Ещё инструменты" title="Ещё инструменты">···</summary>
             <div class="tool-panel">
               <button id="dialogue-tab" type="button">Новый запрос <kbd>/</kbd></button>
+              <button id="undo-drawing" type="button" disabled>Отменить действие <kbd>⌘Z</kbd></button>
+              <button id="knowledge-toggle" type="button" aria-pressed="false">Граф знаний</button>
               <button id="voice-tab" type="button" hidden>Голос</button>
               <button id="text-tab" type="button">Добавить текст</button>
               <button id="definition-tab" type="button">Добавить понятие</button>
@@ -105,7 +100,7 @@
                 <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
                 <span id="zoom-level">100%</span>
                 <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
-                <button id="fit" type="button">Вместить</button>
+                <button id="fit" type="button">Всё полотно</button>
               </div>
               <a id="export-scene" class="reply-source" download="digit-scene.svg" hidden>Скачать SVG</a>
               <footer class="version" aria-label="Версия Digit">Digit <span id="digit-version">__DIGIT_VERSION__</span></footer>

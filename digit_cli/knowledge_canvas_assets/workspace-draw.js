@@ -151,11 +151,69 @@ function paragraphs(parent, text, x, y, width, { size = 14, color = colors.text 
   return y;
 }
 
+function proofTarget(group, key, title, x, y, width, height) {
+  group.setAttribute("data-proof-step", key);
+  group.setAttribute("role", "button");
+  group.setAttribute("aria-label", title);
+  group.setAttribute("aria-pressed", "false");
+  group.setAttribute("tabindex", "0");
+  group.prepend(svg("rect", { x, y, width, height, rx: 4, fill: "none", "data-proof-highlight": "", "pointer-events": "all" }));
+}
+
+function eulerInclusion(parent, left, top, width, from, to, key) {
+  const diagram = svg("g", { "data-euler-inclusion": key });
+  const cx = left + 52, cy = top + 44;
+  diagram.append(svg("rect", { x: left, y: top, width, height: 85, rx: 5, fill: "#071018", stroke: colors.line }));
+  if (from === to) {
+    diagram.append(svg("circle", { cx, cy, r: 28, fill: "#25446a", stroke: colors.blue }));
+    label(diagram, from, cx, cy + 4, { size: 12 });
+    label(diagram, "одно множество", left + 93, cy + 4, { anchor: "start", color: colors.muted, size: 11 });
+  } else {
+    const impossible = from === `U ∖ ${to}` || to === `U ∖ ${from}`;
+    if (impossible) {
+      label(diagram, "∅", cx, cy + 6, { size: 22, color: colors.orange });
+      label(diagram, "левая часть пуста", left + 93, cy + 4, { anchor: "start", color: colors.muted, size: 11 });
+    } else {
+      const negative = (term) => term.startsWith("U ∖ ");
+      const excludedX = left + width - 27;
+      const complement = negative(to);
+      if (complement) {
+        diagram.append(svg("rect", { x: left + 1, y: top + 1, width: width - 2, height: 83, rx: 5, fill: "#172d46" }));
+        diagram.append(svg("circle", { cx: excludedX, cy, r: 15, fill: "#071018", stroke: colors.blue }));
+        label(diagram, to.slice(4), excludedX, cy + 4, { size: 12, color: colors.blue });
+      } else {
+        diagram.append(svg("circle", { cx, cy, r: 33, fill: "#172d46", stroke: colors.blue, "data-euler-region": "outer" }));
+      }
+      diagram.append(svg("circle", { cx, cy: complement ? cy : cy + 9, r: 17, fill: "#285760", stroke: colors.accent, "data-euler-region": "inner" }));
+      label(diagram, from, cx, cy + (complement ? 4 : 13), { size: negative(from) ? 9 : 12, color: colors.accent });
+      label(diagram, to, complement ? left + width / 2 : cx, complement ? top + 16 : cy - 14, { size: 12, color: colors.blue });
+      label(diagram, complement ? "вне исключённого круга" : "внутри внешнего круга", left + 93, cy + 4,
+        { anchor: "start", color: colors.muted, size: 11, width: Math.floor((width - 100 - (complement ? 42 : 0)) / 6) });
+    }
+  }
+  label(diagram, "U", left + 8, top + 14, { anchor: "start", size: 11, color: colors.muted });
+  proofTarget(diagram, key, `Круги Эйлера: ${from} включено в ${to}`, left + 1, top + 1, width - 2, 83);
+  diagram.append(diagram.firstChild);
+  parent.append(diagram);
+}
+
+function categoryObject(parent, value, x, y) {
+  const box = accessibleGroup(`Объект категории: ${value}`, { "data-category-object": value });
+  const face = `M ${x} ${y} h 67 v 30 h -67 z`;
+  box.append(
+    svg("path", { d: `M ${x} ${y} l 5 -5 h 67 l -5 5 z`, fill: "#233b51", stroke: colors.line }),
+    svg("path", { d: `M ${x + 67} ${y} l 5 -5 v 30 l -5 5 z`, fill: "#152735", stroke: colors.line }),
+    svg("path", { d: face, fill: "#0a1926", stroke: colors.blue }),
+  );
+  label(box, value, x + 33, y + 20, { size: 13, width: 12 });
+  parent.append(box);
+}
+
 function proof(parent, certificate, viewportWidth) {
   const captions = { proven: "Доказано", unproven: "Не выведено из посылок", opposite: "Доказано обратное", conflict: "Противоречие" };
   const accent = { proven: colors.accent, unproven: colors.orange, opposite: colors.orange, conflict: colors.violet }[certificate.verdict];
   const chains = [certificate.support, certificate.opposite].filter(Boolean);
-  const w = Math.max(312, Math.min(780, viewportWidth - 32));
+  const w = Math.max(300, Math.min(940, viewportWidth - 28));
   let y = paragraphs(parent, `${captions[certificate.verdict]} · ${certificate.assertion}`, 8, 24, w - 24, { color: accent, size: 16 }) + 8;
   const base = (term) => term.replace(/^не /u, "");
   const terms = new Map();
@@ -176,50 +234,77 @@ function proof(parent, certificate, viewportWidth) {
   if (certificate.verdict === "conflict") y = paragraphs(parent, "Ветви показаны отдельно: у противоречивых посылок нет общей модели.", 8, y, w - 24,
     { size: 13, color: colors.orange }) + 7;
 
-  function band(kind, title, tint, paint) {
+  let left = 8, panelWidth = w - 16;
+  function band(kind, title, tint, x, width, paint) {
+    left = x;
+    panelWidth = width;
     const group = svg("g", { "data-proof-view": kind, role: "group", "aria-label": title });
-    const frame = svg("rect", { x: 8, y, width: w - 16, rx: 8, fill: colors.panel, stroke: colors.line });
+    const frame = svg("rect", { x, y, width, rx: 8, fill: colors.panel, stroke: colors.line });
     const top = y;
     group.append(frame);
     parent.append(group);
-    y = paragraphs(group, title, 20, y + 22, w - 40, { color: tint, size: 15 }) + 8;
+    y = paragraphs(group, title, x + 12, y + 22, width - 24, { color: tint, size: 15 }) + 8;
     paint(group);
     frame.setAttribute("height", y - top - 4);
     y += 14;
   }
-  const row = (parent, text, options = {}) => { y = paragraphs(parent, text, 20, y, w - 40, options); };
+  const row = (parent, text, options = {}) => { y = paragraphs(parent, text, left + 12, y, panelWidth - 24, options); };
   const setOperand = (term) => term.startsWith("U ") ? `(${term})` : term;
+  function linkedRows(parent, node, key, title, draw) {
+    const top = y - 14;
+    draw(node);
+    proofTarget(node, key, title, left + 7, top, panelWidth - 14, y - top - 17);
+    parent.append(node);
+  }
 
   if (!chains.length) row(parent, "Нет проверенной цепочки: включения и композиция не построены.", { color: colors.muted });
   for (const [branch, path] of chains.entries()) {
     if (chains.length > 1) row(parent, `Ветвь ${branch + 1}`, { color: accent });
     const start = name(path.initial.form.split("(")[0]);
     const end = path.arrows.length ? name(path.arrows.at(-1).to) : start;
+    const premiseKey = `${branch}:premise`, resultKey = `${branch}:conclusion`;
+    const ruleKey = (index) => `${branch}:rule:${index}`;
 
-    band("logic", "Кванторы и предикаты", colors.blue, (group) => {
+    const twoColumns = w >= 650;
+    const column = twoColumns ? (w - 28) / 2 : w - 16;
+    const top = y;
+    band("logic", "Кванторы и предикаты", colors.blue, 8, column, (group) => {
       const premise = accessibleGroup(path.initial.text, { "data-proof-node": `${branch}:0` });
-      row(premise, `${start.predicate}(a) — посылка`);
-      group.append(premise);
+      linkedRows(group, premise, premiseKey, `Посылка: ${start.predicate}(a)`, (node) => row(node, `${start.predicate}(a) — посылка`));
       path.arrows.forEach((rule, index) => {
         const formula = `∀x ∈ U (${name(rule.from).predicate}(x) ⇒ ${name(rule.to).predicate}(x))`;
         const node = accessibleGroup(`Правило ${index + 1}: ${rule.text}`, { "data-proof-rule": formula });
-        row(node, `R${index + 1}: ${formula}`);
-        row(node, `При x := a: ${name(rule.from).predicate}(a) ⇒ ${name(rule.to).predicate}(a)`, { color: colors.muted, size: 12 });
-        group.append(node);
+        linkedRows(group, node, ruleKey(index), `Правило ${index + 1}: ${formula}`, (active) => {
+          row(active, `R${index + 1}: ${formula}`);
+          row(active, `При x := a: ${name(rule.from).predicate}(a) ⇒ ${name(rule.to).predicate}(a)`, { color: colors.muted, size: 12 });
+        });
       });
       const result = accessibleGroup(`${end.predicate}(a)`, { "data-proof-node": `${branch}:conclusion` });
-      row(result, `∴ ${end.predicate}(a)${path.arrows.length ? " · modus ponens" : " · из посылки"}`, { color: accent });
-      group.append(result);
+      linkedRows(group, result, resultKey, `Вывод: ${end.predicate}(a)`, (node) => {
+        row(node, `∴ ${end.predicate}(a)${path.arrows.length ? " · modus ponens" : " · из посылки"}`, { color: accent });
+      });
     });
 
-    band("sets", "Теория множеств", colors.violet, (group) => {
-      row(group, "Aᵢ = { x ∈ U | Pᵢ(x) }; ¬Pᵢ задаёт U ∖ Aᵢ.", { size: 13, color: colors.muted });
-      row(group, `a ∈ ${setOperand(start.set)}`);
-      for (const { from, to } of path.arrows) row(group, `${setOperand(name(from).set)} ⊆ ${setOperand(name(to).set)}`);
-      row(group, `∴ a ∈ ${setOperand(end.set)}`, { color: accent });
+    const logicEnd = y;
+    if (twoColumns) y = top;
+    band("sets", "Множества · круги Эйлера", colors.violet, twoColumns ? 20 + column : 8, column, (group) => {
+      row(group, "Aᵢ = { x ∈ U | Pᵢ(x) }; ¬Pᵢ задаёт U ∖ Aᵢ.", { size: 12, color: colors.muted });
+      const membership = `a ∈ ${setOperand(start.set)}`;
+      linkedRows(group, svg("g"), premiseKey, `Посылка: ${membership}`, (node) => row(node, membership));
+      path.arrows.forEach(({ from, to }, index) => {
+        const inclusion = `${setOperand(name(from).set)} ⊆ ${setOperand(name(to).set)}`;
+        linkedRows(group, svg("g"), ruleKey(index), `Включение: ${inclusion}`, (node) => row(node, inclusion));
+      });
+      const conclusion = `a ∈ ${setOperand(end.set)}`;
+      linkedRows(group, svg("g"), resultKey, `Вывод: ${conclusion}`, (node) => row(node, `∴ ${conclusion}`, { color: accent }));
+      path.arrows.forEach(({ from, to }, index) => {
+        eulerInclusion(group, left + 12, y - 6, panelWidth - 24, name(from).set, name(to).set, ruleKey(index));
+        y += 92;
+      });
     });
+    y = Math.max(logicEnd, y);
 
-    band("category", "Категория включений", colors.accent, (group) => {
+    band("category", "Категория включений · объекты и стрелки", colors.accent, 8, w - 16, (group) => {
       row(group, "Тонкая категория (𝒫(U), ⊆): подмножества — объекты, включения — стрелки.", { size: 13, color: colors.muted });
       const objects = ["{a}", start.set, ...path.arrows.map(({ to }) => name(to).set)];
       const perRow = Math.max(2, Math.floor((w - 40) / 103));
@@ -228,37 +313,60 @@ function proof(parent, certificate, viewportWidth) {
         const cell = Math.min(148, (w - 40) / items.length);
         items.forEach((value, i) => {
           const x = 20 + i * cell;
-          group.append(svg("rect", { x, y: y - 10, width: 67, height: 32, rx: 5, fill: "#071018", stroke: colors.line }));
-          label(group, value, x + 33, y + 10, { size: 13, width: 12 });
+          categoryObject(group, value, x, y - 10);
           if (i) {
-            const arrow = accessibleGroup(`${items[i - 1]} → ${value}`, { "data-proof-inclusion": `${first + i - 1}` });
-            line(arrow, x - cell + 68, y + 6, x - 5, y + 6, { stroke: colors.accent, "marker-end": "url(#scene-arrow)" });
-            label(arrow, `i${subscript(first + i - 1)}`, x - (cell - 65) / 2, y + 1, { size: 11 });
+            const arrowIndex = first + i - 1;
+            const arrow = svg("g", { "data-proof-inclusion": arrowIndex });
+            const left = x - cell + 73;
+            line(arrow, left, y + 6, x - 5, y + 6, { stroke: colors.accent, "marker-end": "url(#scene-arrow)" });
+            label(arrow, `i${subscript(arrowIndex)}`, x - (cell - 65) / 2, y + 1, { size: 11 });
+            proofTarget(arrow, arrowIndex === 0 ? premiseKey : ruleKey(arrowIndex - 1), `Стрелка: ${items[i - 1]} → ${value}`,
+              left - 2, y - 13, x - left - 1, 29);
             group.append(arrow);
           }
         });
         y += 43;
       }
       const composition = path.arrows.length === 0 ? "i₀" : path.arrows.length === 1 ? "i₁ ∘ i₀" : `i${subscript(path.arrows.length)} ∘ … ∘ i₀`;
-      row(group, `${composition} : {a} → ${end.set}`, { color: accent });
+      const compositeArrow = `${composition} : {a} → ${end.set}`;
+      linkedRows(group, svg("g", { "data-proof-composition": "" }), resultKey, `Композиция: ${compositeArrow}`, (node) => {
+        row(node, compositeArrow, { color: accent });
+        if (path.arrows.length) {
+          line(node, 20, y - 7, Math.min(290, w - 24), y - 7,
+            { stroke: accent, "stroke-dasharray": "4 3", "marker-end": "url(#scene-arrow)" });
+          y += 14;
+        }
+      });
     });
   }
   if (certificate.unread?.length) row(parent, `Не разобрано посылок: ${certificate.unread.length}`, { color: colors.orange, size: 13 });
   return { x: 0, y: 0, w, h: Math.max(y + 8, 108) };
 }
 
-export function drawWorkspace(parent, scene, kind, { selected = new Set(), width = 780 } = {}) {
+export function drawWorkspace(parent, scene, kind, { selected = new Set(), width = 780, slots = {} } = {}) {
   parent.replaceChildren();
-  const title = { drawing: "Рисунок", sequence: "Диаграмма последовательности", c4: "Схема C4", proof: "Граф доказательства" }[kind];
-  parent.setAttribute("aria-label", title);
+  parent.setAttribute("aria-label", "Полотно Digit");
   const marker = svg("marker", { id: "scene-arrow", markerWidth: 7, markerHeight: 7, refX: 6, refY: 3, orient: "auto" });
   marker.append(svg("path", { d: "M 0 0 L 6 3 L 0 6 Z", fill: colors.accent }));
   const defs = svg("defs");
   defs.append(marker);
   parent.append(defs);
-  if (kind === "drawing") return drawing(parent, scene.drawing, selected);
-  if (kind === "sequence" && scene.sequence) return sequence(parent, scene.sequence);
-  if (kind === "c4" && scene.c4) return c4(parent, scene.c4);
-  if (kind === "proof" && scene.proof) return proof(parent, scene.proof, width);
-  return { x: -180, y: -120, w: 360, h: 240 };
+  const frames = new Map();
+  for (const [type, render] of Object.entries({ proof, sequence, c4 })) {
+    const slot = slots[type], model = scene[type];
+    if (!slot || !model || type === "c4" && !model.title) continue;
+    const group = svg("g", { "data-workspace-artifact": type, role: "group",
+      "aria-label": { proof: "Граф доказательства", sequence: "Диаграмма последовательности", c4: "Схема C4" }[type] });
+    const frame = render(group, model, width);
+    group.setAttribute("transform", `translate(${slot.x - frame.x} ${slot.y - frame.y})`);
+    parent.append(group);
+    frames.set(type, { x: slot.x, y: slot.y, w: frame.w, h: frame.h });
+  }
+  const drawingFrame = drawing(parent, scene.drawing, selected);
+  if (scene.drawing.objects.length || !frames.size) frames.set("drawing", drawingFrame);
+  const x = Math.min(...[...frames.values()].map((box) => box.x));
+  const y = Math.min(...[...frames.values()].map((box) => box.y));
+  const w = Math.max(...[...frames.values()].map((box) => box.x + box.w)) - x;
+  const h = Math.max(...[...frames.values()].map((box) => box.y + box.h)) - y;
+  return { x, y, w, h, focus: frames.get(kind) || (kind === "drawing" ? drawingFrame : null) };
 }

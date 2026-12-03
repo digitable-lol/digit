@@ -96,7 +96,8 @@ def _predicate(literal: Literal) -> str:
     return ("не " if literal.negative else "") + literal.predicate
 
 
-def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: dict | None = None) -> tuple[str, list[Source], str]:
+def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: dict | None = None,
+          require_premise: bool = False) -> tuple[str, list[Source], str]:
     """Forward-chain unary implications for the named subject, with provenance."""
     sentences = reading["sentences"]
     if len(sentences) != 1:
@@ -126,6 +127,8 @@ def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: di
                 value = Literal(rule[5], target.name, bool(rule[4]))
                 rules[key].append((value, cited, _form(form)))
 
+    if require_premise and not (roots or rules):
+        return "unread", [], "В реплике нет подходящих посылок."
     steps: dict[Literal, tuple[Literal | None, Source, str]] = {item: (None, src, form) for item, (src, form) in roots.items()}
     queue = deque(roots)
     while queue:

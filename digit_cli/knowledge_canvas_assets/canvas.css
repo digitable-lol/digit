@@ -78,7 +78,6 @@ textarea { resize: vertical; }
 .canvas-head h1 { font-size: 18px; letter-spacing: -.018em; }
 .canvas-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
 .canvas-actions button[aria-pressed=true] { border-color: var(--accent-border); color: var(--accent); }
-#scene-switch { width: auto; max-width: 48vw; padding: 6px 9px; }
 #run-switch { text-overflow: ellipsis; }
 .tool-menu { position: relative; }
 .tool-menu > summary { cursor: pointer; display: grid; place-items: center; width: 36px; height: 36px; font-size: 20px; border: 1px solid var(--line); border-radius: 6px; background: var(--control); }
@@ -129,6 +128,11 @@ form label { margin-top: 5px; font-size: 13px; }
 #scene-graphic [data-object-id] { cursor: pointer; }
 #scene-graphic [data-object-id]:focus-visible { outline: none; }
 #scene-graphic [data-object-id]:focus-visible [data-selection-outline] { visibility: visible; }
+#scene-graphic [data-proof-step] { cursor: pointer; }
+#scene-graphic [data-proof-step] [data-proof-highlight] { fill: transparent; stroke: transparent; }
+#scene-graphic [data-proof-step]:hover [data-proof-highlight], #scene-graphic [data-proof-step]:focus-visible [data-proof-highlight] { stroke: var(--accent-border); }
+#scene-graphic [data-proof-step][aria-pressed=true] [data-proof-highlight] { fill: var(--accent); fill-opacity: .18; stroke: var(--accent); }
+#scene-graphic [data-proof-step][aria-pressed=true] line { stroke-width: 3; }
 #placement-point { position: absolute; width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; box-shadow: 0 0 0 3px #00e5e526; }
 .scene-empty { position: absolute; inset: 34% 16px auto; text-align: center; pointer-events: none; }
 .workspace:has(.composer:not([hidden])) .scene-empty { visibility: hidden; }
@@ -155,6 +159,9 @@ form label { margin-top: 5px; font-size: 13px; }
 .flow-step pre { max-height: 220px; overflow: auto; }
 .flow-answer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }
 .flow-answer p { white-space: pre-wrap; }
+.text-reading { flex-basis: 100%; }
+.text-reading summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.text-reading ol { margin: 4px 0 4px 20px; }
 .flow-answer .reply-source, .flow-answer .turn-options { margin-top: 1px; }
 .flow-answer .turn-options { display: flex; flex-wrap: wrap; }
 .flow-answer .turn-options button { padding: 3px 7px; }

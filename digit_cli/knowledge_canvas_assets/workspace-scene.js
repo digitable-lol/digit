@@ -21,10 +21,28 @@ const reply = (view, text, trace, status = "scene") => ({ status, view, reply: t
 const clarify = (view, text, why) => reply(view, text, [{ kind: "check", title: "Нужно уточнение", detail: why }], "clarify");
 const step = (kind, title, detail) => ({ kind, title, detail });
 export const radiusOf = (object) => Number.isFinite(object.radius) ? Math.min(144, Math.max(12, object.radius)) : 40;
+const artifactKinds = ["proof", "sequence", "c4"];
+export function placeArtifacts(scene) {
+  const widths = { proof: scene.proof ? 940 : 0, sequence: scene.sequence ? scene.sequence.people.length * 195 + 40 : 0,
+    c4: scene.c4?.title ? 780 : 0 };
+  const slots = scene.artifactSlots ||= {};
+  const drawing = scene.drawing.objects;
+  for (const kind of artifactKinds) {
+    if (!widths[kind] || slots[kind]) continue;
+    const right = Math.max(...drawing.map((object) => object.x + radiusOf(object) + 32),
+      ...Object.values(slots).map(({ x, width }) => x + width));
+    slots[kind] = { x: Number.isFinite(right) ? right + 56 : 0,
+      y: Math.min(0, ...drawing.map((object) => object.y - radiusOf(object))), width: widths[kind] };
+  }
+  return slots;
+}
 
 const editSize = /^(?:сделай(?: (.+?))? (больше|крупнее|меньше|мельче)|(увеличь|уменьши)(?: (.+?))?)(?: на (\d{1,3})\s*%)?$/u;
 const editPosition = /^(?:перемести|подвинь|сдвинь|передвинь)(?: (.+?))? (правее|левее|выше|ниже|вправо|влево|вверх|вниз)(?: на (\d{1,3})(?: (?:единиц[уы]?|пиксел(?:ей|я|ь)))?)?$/u;
 const contextualTarget = /^(?:ее|ее же|его|эту фигуру|этот объект|выбранную фигуру)$/u;
+const undoCommand = /^(?:отмени|отменить)(?: последнее (?:действие|изменение)(?: рисунка)?)?$/u;
+const renameCommand = /^(?:назови|переименуй)(?:\s|$)/u;
+const undoLimit = 30;
 
 function selectedObjects(drawing, selection) {
   if (!Array.isArray(selection) || !selection.length) return null;
@@ -32,12 +50,70 @@ function selectedObjects(drawing, selection) {
 }
 
 function reference(drawing, text, grounding) {
-  const ref = key(text).match(/^([а-я]+)(?:\s*#?\s*(\d{1,3}))?$/u);
+  const phrase = key(plain(text));
+  const named = drawing.objects.find((object) => key(object.label) === phrase);
+  if (named) return { object: named };
+  const ref = phrase.match(/^([а-я]+)(?:\s*#?\s*(\d{1,3}))?$/u);
   const kind = ref && shapeOf(ref[1], grounding);
   const matching = kind ? drawing.objects.filter((object) => object.kind === kind && (!ref[2] || object.ordinal === Number(ref[2]))) : [];
   if (matching.length === 1) return { object: matching[0] };
   return { error: matching.length ? `Какой именно? На холсте есть: ${matching.map(({ label }) => label).join(", ")}. Укажи номер.`
     : `Не вижу на холсте фигуру «${text}».` };
+}
+
+function connectionPair(drawing, input, grounding) {
+  if (!input) return null;
+  const separators = /«[^»]*»|"[^"]*"|\s+(?:и|с)\s+/gu;
+  const splits = [...input.matchAll(separators)].filter((item) => item[0].startsWith(" "))
+    .map((item) => [input.slice(0, item.index), input.slice(item.index + item[0].length)]);
+  const resolved = splits.filter((pair) => pair.every((part) => reference(drawing, part, grounding).object));
+  return resolved.length === 1 ? resolved[0] : splits.length === 1 ? splits[0] : null;
+}
+
+function renameDrawing(drawing, text, grounding, selection) {
+  const command = clean(text).replace(/^(?:(?:а|теперь|и)\s+)*(?:назови|переименуй)\s*/iu, "");
+  const contextual = command.match(/^(?:(?:этот|эту|эту же|выбранный|выбранную)\s+([а-яё]+)|е[её]|его)\s+(.+)$/iu);
+  const quotedName = /^(?:«[^»]+»|"[^"]+")$/u.test(command);
+  const explicit = !contextual && !quotedName && command.match(/^(?:«([^»]+)»|"([^"]+)"|(.+?))\s+(?:в|как)\s+(.+)$/iu);
+  const numbered = !contextual && command.match(/^([а-яё]+\s*#?\s*\d{1,3})\s+(.+)$/iu);
+  const target = explicit ? explicit[1] || explicit[2] || explicit[3] : numbered?.[1];
+  const name = plain(explicit?.[4] || numbered?.[2] || contextual?.[2] || command);
+  const refs = target ? [reference(drawing, target, grounding)] : selectedObjects(drawing, selection);
+  const error = refs?.find((ref) => ref.error)?.error;
+  if (error || refs?.length !== 1 || !refs[0].object) {
+    return clarify("drawing", error || "Выдели одну фигуру, затем напиши «Назови её API».", "Для переименования нужна одна фигура.");
+  }
+  const object = refs[0].object;
+  const descriptor = contextual?.[1] && shapeOf(key(contextual[1]), grounding);
+  if (descriptor && object.kind !== descriptor) return clarify("drawing", `Выделен «${object.label}», но команда указывает на другую фигуру.`, "Имя не изменено.");
+  const normalized = key(name);
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._/#()\u002d]{0,47}$/u.test(name)) {
+    return clarify("drawing", "Введи имя до 48 знаков. Например, «Назови этот квадрат API».", "Имя пустое или содержит неподдерживаемые символы.");
+  }
+  if (name === object.label) return reply("drawing", `Фигура уже называется «${name}».`, [step("result", "Имя осталось прежним", object.id)]);
+  if (drawing.objects.some((node) => node.id !== object.id && key(node.label) === normalized)) {
+    return clarify("drawing", `Имя «${name}» уже занято другой фигурой.`, "Каждое имя на рисунке должно быть однозначным.");
+  }
+  const generic = normalized.match(/^([а-я]+)(?:\s*#?\s*(\d{1,3}))?$/u);
+  if ((generic && shapeOf(generic[1], grounding)) || contextualTarget.test(normalized) || normalized === "их") {
+    return clarify("drawing", `«${name}» уже используется как стандартное обращение. Выбери другое имя.`, "Виды фигур, автоматические номера и местоимения зарезервированы.");
+  }
+  const previous = object.label;
+  object.label = name;
+  return { ...reply("drawing", `Переименовал «${previous}» в «${name}».`, [
+    step("context", previous, target ? "Фигура найдена по имени или номеру." : "Использована выделенная фигура."),
+    step("result", name, `Идентификатор ${object.id}, координаты и связи не изменились.`),
+  ]), keepView: true };
+}
+
+function undoDrawing(scene) {
+  const previous = scene.drawingUndo?.pop();
+  if (!previous) return clarify("drawing", "На рисунке пока нечего отменять.", "Нет сохранённых изменений рисунка.");
+  scene.drawing = previous.drawing;
+  return { ...reply("drawing", `Отменил: «${previous.command}».`, [
+    step("intent", "Отменить последнее изменение рисунка", previous.command),
+    step("result", "Рисунок восстановлен", "Остальные виды полотна и журнал запросов не менялись."),
+  ]), undo: true, keepView: true };
 }
 
 function separatePoint(drawing, start, dx, dy) {
@@ -163,7 +239,7 @@ function addLinks(view, model, input) {
 
 export function isSceneCommand(text, scene, board) {
   const q = unlead(key(text));
-  return Boolean(diagramRequest(text)) || editSize.test(q) || editPosition.test(q) || /^(?:нарисуй|начерти|добавь|соедини|свяжи)(?:\s|$)/u.test(q)
+  return Boolean(diagramRequest(text)) || undoCommand.test(q) || renameCommand.test(q) || editSize.test(q) || editPosition.test(q) || /^(?:нарисуй|начерти|добавь|соедини|свяжи)(?:\s|$)/u.test(q)
     || /^(?:участники|уровень|название|элементы|сообщения|связи)\s*:/u.test(q)
     || Boolean((scene?.draft || ["sequence", "c4"].includes(board)) && (/→|->/u.test(text) || /^(?:участвуют|участники) /u.test(q)
       || /^(?:[cс]?[123]|первый уровень|второй уровень|третий уровень|отмени схему)$/u.test(q)));
@@ -171,6 +247,8 @@ export function isSceneCommand(text, scene, board) {
 
 export function executeScene(scene, text, grounding = null, board = null, point = null, selection = null) {
   const q = unlead(key(text));
+  if (undoCommand.test(q)) return !board || board === "drawing" || q.endsWith("рисунка") ? undoDrawing(scene) : null;
+  if (renameCommand.test(q)) return renameDrawing(scene.drawing, text, grounding, selection);
   const size = q.match(editSize), move = q.match(editPosition);
   if (size || move) return editDrawing(scene, size, move, grounding, selection);
   if (q === "отмени схему" && scene.draft) {
@@ -194,7 +272,7 @@ export function executeScene(scene, text, grounding = null, board = null, point 
   }
   const [field, ...parts] = clean(text).split(":");
   const value = parts.join(":").trim();
-  const target = ["sequence", "c4"].includes(board) ? board : scene.draft?.type;
+  const target = scene.draft?.type || (["sequence", "c4"].includes(board) ? board : null);
   if (target === "sequence") {
     const naturalPeople = clean(text).match(/^(?:участники|участвуют)\s+(.+)$/iu)?.[1];
     if (key(field) === "участники" || naturalPeople) {
@@ -261,7 +339,7 @@ export function executeScene(scene, text, grounding = null, board = null, point 
   const link = q.match(/^(?:соедини|свяжи)(?: (.+))?$/u);
   if (link) {
     if (link[1] === "их" || !link[1] && selection?.length) return connectDrawing(scene, null, grounding, selection);
-    const pair = link[1]?.split(/\s+(?:и|с)\s+/u);
+    const pair = connectionPair(scene.drawing, link[1], grounding);
     if (pair?.length === 2) return connectDrawing(scene, pair, grounding);
     return clarify("drawing", "Какие фигуры соединить? Например: «Соедини их» или «Соедини круг 1 и квадрат 1».", "Пара фигур не задана.");
   }
@@ -311,11 +389,17 @@ export function sceneTurn(scene, result, text, grounding) {
 export async function runSceneCommand(namespace, text, { board, point, selection, inspect, current } = {}) {
   const state = current || (await sceneTransaction(namespace)).scene;
   if (!isSceneCommand(text, state, board)) return null;
-  const grounding = await inspect?.(text);
+  const grounding = undoCommand.test(unlead(key(text))) ? null : await inspect?.(text);
   const next = await sceneTransaction(namespace, (draft) => {
+    const before = structuredClone(draft.drawing);
     const result = executeScene(draft, text, grounding, board, point, selection);
     if (!result) return null;
+    if (result.view === "drawing" && result.status === "scene" && !result.undo &&
+      (JSON.stringify(before.objects) !== JSON.stringify(draft.drawing.objects) || JSON.stringify(before.edges) !== JSON.stringify(draft.drawing.edges))) {
+      draft.drawingUndo = [...(draft.drawingUndo || []).slice(1 - undoLimit), { drawing: before, command: text }];
+    }
     draft.lastView = result.view;
+    placeArtifacts(draft);
     return sceneTurn(draft, result, text, grounding);
   });
   return next.result ? next : null;

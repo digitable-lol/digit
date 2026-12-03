@@ -44,11 +44,12 @@ def test_full_graph_surfaces_courses_and_downloads_a_true_square(tmp_path):
             page.locator("#tool-menu > summary").click()
             with page.expect_download() as downloaded:
                 page.get_by_role("link", name="Скачать SVG").click()
-            assert downloaded.value.suggested_filename == "digit-drawing.svg"
+            assert downloaded.value.suggested_filename == "digit-canvas.svg"
             rect = ET.parse(downloaded.value.path()).getroot().find(".//{http://www.w3.org/2000/svg}rect")
             assert rect is not None and rect.get("width") == rect.get("height")
 
-            page.get_by_role("combobox", name="Вид полотна").select_option("knowledge")
+            page.locator("#tool-menu > summary").click()
+            page.get_by_role("button", name="Граф знаний", exact=True).click()
             playwright.expect(page.locator("#graph-summary")).to_contain_text("Курсов и материалов: 33")
             page.get_by_role("button", name="Раскрыть всё").click()
             playwright.expect(page.locator('[data-id="course:/post/git/29/"]')).to_have_count(1)

@@ -154,7 +154,7 @@
   const operators = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b };
   const absolute = (card) => new URL(card.url).pathname;
 
-  async function infer(assertion, premises = null) {
+  async function infer(assertion, premises = null, implicit = false) {
     assertion = assertion.trim().replace(/[.!?]+$/u, "");
     const parse = (form) => form.replace(/^\[\d+\]\s+/u, "");
     const atom = /^(не )?([а-яё-]+)\(([а-яё-]+)\)$/iu;
@@ -162,7 +162,7 @@
     const sentences = (await read(assertion)).sentences;
     const status = (reply, options = [], proofGraph = null) => ({ status: "inference", reply, options, proofGraph, understood: ["Проверка по графу · Flang"] });
     const goal = sentences.length === 1 && sentences[0].status === "read" && sentences[0].forms.length === 1 && parse(sentences[0].forms[0]).match(atom);
-    if (!goal) return status("Flang пока не смог разобрать это как утверждение об одном объекте.");
+    if (!goal) return implicit ? null : status("Flang пока не смог разобрать это как утверждение об одном объекте.");
     const accepted = new Map(), rules = [], unread = [];
     const inputs = premises ? [{ body: premises, source: "Текущая реплика", flang: await read(premises) }] : await notes();
     for (const note of inputs) {
@@ -181,6 +181,7 @@
         if (premises && !one && !arrow) unread.push(sentence.text);
       }
     }
+    if (implicit && !accepted.size && !rules.length) return null;
     for (let count = 0; count <= rules.length; count += 1) {
       let grew = false;
       for (const [from, to, assumption] of rules) {
@@ -267,16 +268,38 @@
     if (voice && /^запомни(?:[ :：]|$)/u.test(q)) {
       return { status: "confirm-voice", reply: "Чтобы сохранить запись, проверь текст и нажми «Отправить»." };
     }
-    const syllogism = text.trim().replace(/^силлогизм\s*:\s*/iu, "").match(/^([\s\S]+?[.;])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)$/iu);
+    const body = text.trim().replace(/^(?:разбери(?: текст)?|силлогизм|проверь(?: вывод)?|докажи)\s*[:：]\s*/iu, "");
+    const saving = /^запомни\s*(?:[：:]|текст(?=\s|[:：]|$))/iu.test(body);
+    const syllogism = !saving && body.match(/^([\s\S]+?[.;!])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)$/iu);
     if (syllogism) {
       trace.push({ kind: "intent", title: "Проверить силлогизм", detail: "До вывода — посылки текущей реплики; сохранённая база не смешивается с ними." });
       return infer(syllogism[2], syllogism[1]);
+    }
+    const candidate = !saving && body.match(/^([\s\S]+[.;!])\s*([^.;!?]+\?)$/u);
+    if (candidate) {
+      const localProof = await infer(candidate[2], candidate[1], true);
+      if (localProof) {
+        trace.push({ kind: "intent", title: "Проверить вывод из текста", detail: "Flang распознал утверждение в последнем вопросе и посылки перед ним." });
+        return localProof;
+      }
     }
     if (/^силлогизм(?:[ :：]|$)/u.test(q)) {
       trace.push({ kind: "check", title: "Нужны посылки и вывод", detail: "Раздели посылки точками и начни вывод словом «Следовательно»." });
       return { status: "clarify", reply: "Напиши, например: «Все люди смертны. Сократ — человек. Следовательно, Сократ смертен»." };
     }
     const routes = [
+      ["Разбор текста", /^(разбери(?: текст)?|запомни текст)\s*[:：]\s*([\s\S]+)$/iu, async ([, action, body]) => {
+        const textReading = await read(body);
+        const saved = key(action) === "запомни текст";
+        const id = saved ? await store("notes", (items) => items.add({
+          body, source: "Заметка с полотна", flang: textReading,
+        }), "readwrite") : null;
+        const sentences = textReading.sentences;
+        const parsed = sentences.filter((item) => item.status === "read").length;
+        return { status: "text-reading", textReading, reply: (saved ? "Текст сохранён" : "Текст не сохранён в знания")
+          + ". Разобрано предложений: " + parsed + " из " + sentences.length + ".",
+        options: saved ? [{ label: "Открыть заметку", node: "note:" + id }] : [] };
+      }, text.trim()],
       ["Запись в память", /^запомни\s*[:：]\s*([\s\S]+)$/iu, async ([, value]) => {
         const name = value.match(/^(?:(?:меня зовут|мо[её] имя)\s*(?:[-–—:]\s*)?|я\s*(?:[-–—]\s*)?это\s+)([\p{L} -]{2,80})[.!]?$/iu)
           || value.match(/^([\p{L} -]{2,80}?)\s*[-–—]\s*это я[.!]?$/iu);
@@ -304,7 +327,7 @@
             understood: ["Арифметика"] };
         }],
       ["Поиск по Courses", /^(?:найди|поищи) в (?:курсах|материалах)[ :]+(.+)$/u, async ([, query]) => (await evidence(query)) || { status: "clarify", reply: "В текстах Courses нет совпадений по запросу." }],
-      ["Проверка утверждения", /^(?:верно|правда|следует) ли\s*,\s*что (.+)$/u, ([, statement]) => infer(statement)],
+      ["Проверка утверждения", /^(?:(?:верно|правда|следует) ли|проверь|докажи)\s*,\s*что (.+)$/u, ([, statement]) => infer(statement)],
       ["Запрос определения", /^(?:что такое|кто такой|кто такая|что за|определение) (.+)$/u,
         ([, subject]) => findSubject(d, subject, true, grounding, trace)],
       ["Запрос определения", /^(.+?) (?:что такое|кто такой|кто такая) (.+)$/u, ([, first, subject]) =>

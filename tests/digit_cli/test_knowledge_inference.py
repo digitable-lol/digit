@@ -62,6 +62,16 @@ def test_real_flang_uses_current_definitions_and_cites_graph_nodes(tmp_path):
     assert local["proofGraph"]["support"]["arrows"][0]["from"] == "человек"
     assert local["proofGraph"]["support"]["arrows"][0]["to"] == "смертный"
     assert local["options"] == []
+    natural = canvas.answer("Все люди смертны. Сократ — человек. Сократ смертен?")
+    assert natural["proofGraph"]["support"] == local["proofGraph"]["support"]
+    assert natural["options"] == []
+    preview = canvas.answer("Разбери текст: Все люди смертны. Сократ — человек.")
+    assert preview["status"] == "text-reading"
+    assert [item["status"] for item in preview["textReading"]["sentences"]] == ["read", "read"]
+    assert "не сохранён" in preview["reply"]
+    saved_note = canvas.answer("Запомни текст: Все люди смертны. Сократ — человек. Сократ смертен?")
+    assert saved_note["status"] == "text-reading"
+    assert saved_note["options"][0]["node"].startswith("note:")
 
     canvas.answer("Запомни: Арго — планета")
     assert canvas.answer("Арго — планета?")["verdict"] == "yes"

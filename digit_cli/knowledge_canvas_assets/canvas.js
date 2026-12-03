@@ -49,14 +49,15 @@ const sceneSvg = $("scene-graphic");
 const composer = $("point-composer");
 const toolMenu = $("tool-menu");
 const figureSelection = new Set();
+let proofStep = null, proofRunForSelection = null, undoPending = false;
 let entryAnchor = null;
 const boards = {
-  drawing: ["Холст", "Кликни в любом месте", "Напиши «Нарисуй круг», чтобы поставить фигуру в выбранной точке."],
+  drawing: ["Холст", "Кликни в любом месте", "Нарисуй фигуру, задай вопрос или напиши посылки и вывод."],
   proof: ["Граф доказательства", "Проверь вывод", "Все люди смертны. Сократ — человек. Следовательно, Сократ смертен."],
   sequence: ["Sequence", "Опиши взаимодействие", "Начни с «Нарисуй sequence». Digit спросит участников и порядок сообщений."],
   c4: ["Схема C4", "Опиши архитектуру", "Напиши «Нарисуй C4». Digit спросит уровень, границу и связи."],
 };
-let scene, board = "drawing", sceneBounds, camera, drawBoard;
+let scene, board = "drawing", sceneBounds, camera, drawBoard, placeArtifacts, proofOverride;
 $("app").hidden = false;
 
 function restorePositions() {
@@ -784,6 +785,18 @@ function renderRun(turn) {
   const reply = element("section", "", "flow-answer");
   reply.dataset.step = "result";
   reply.append(element("span", "Digit", "flow-kicker"), element("p", turn.reply));
+  if (turn.textReading?.sentences.length) {
+    const reading = element("details", "", "text-reading");
+    const sentences = element("ol");
+    for (const sentence of turn.textReading.sentences) {
+      const item = element("li");
+      item.append(element("strong", sentence.text));
+      for (const line of [...(sentence.forms || []), ...(sentence.reasons || [])]) item.append(element("p", line, "muted"));
+      sentences.append(item);
+    }
+    reading.append(element("summary", "Предложения и логические формы Flang"), sentences);
+    reply.append(reading);
+  }
   const actions = element("div", "", "turn-options");
   const status = element("p", "", "feedback");
   status.setAttribute("role", "status");
@@ -834,6 +847,7 @@ function updateRunSwitch() {
 function showKnowledge() {
   figureSelection.clear();
   board = "knowledge";
+  updateUndoControl();
   $("canvas-title").textContent = "Граф знаний";
   $("stage").hidden = false;
   sceneSvg.setAttribute("hidden", "");
@@ -842,7 +856,8 @@ function showKnowledge() {
   $("zoom-controls").hidden = false;
   $("counts").hidden = false;
   $("empty").hidden = nodes.size > 0;
-  $("scene-switch").value = "knowledge";
+  $("knowledge-toggle").textContent = "Вернуться на полотно";
+  $("knowledge-toggle").setAttribute("aria-pressed", "true");
   transform();
   viewport.scrollTop = 0;
 }
@@ -854,16 +869,19 @@ function renderCamera() {
   positionComposer();
 }
 
-function fitBoard() {
-  if (!sceneBounds || !viewport.clientWidth || !viewport.clientHeight) return;
-  const { x, y, w, h } = sceneBounds;
+function fitBoard(all = false) {
+  const bounds = all ? sceneBounds : sceneBounds?.focus;
+  if (!bounds || !viewport.clientWidth || !viewport.clientHeight) return;
+  const { x, y, w, h } = bounds;
   const result = $("run-graph");
   const reserved = board === "proof" && !result.hidden
     ? Math.max(0, viewport.getBoundingClientRect().bottom - result.getBoundingClientRect().top + 8) : 0;
   const availableHeight = Math.max(1, viewport.clientHeight - reserved);
-  const scale = Math.min(1.25, viewport.clientWidth / w, availableHeight / h);
+  const heightScale = availableHeight / h;
+  const scale = Math.min(1.25, viewport.clientWidth / w, board === "proof" && !all ? Math.max(.74, heightScale) : heightScale);
   const tw = viewport.clientWidth / scale, th = viewport.clientHeight / scale;
-  camera = { x: x + (w - tw) / 2, y: y + (h - availableHeight / scale) / 2, w: tw, h: th };
+  camera = { x: x + (w - tw) / 2, y: y + Math.max(board === "proof" && !all ? -5 : -Infinity, (h - availableHeight / scale) / 2),
+    w: tw, h: th };
   renderCamera();
 }
 
@@ -880,11 +898,33 @@ function hasBoardContent(kind) {
     c4: scene?.c4?.title, proof: scene?.proof }[kind]);
 }
 
+function updateUndoControl() {
+  const control = $("undo-drawing");
+  control.hidden = board === "knowledge";
+  control.disabled = undoPending || !scene?.drawingUndo?.length;
+}
+
+function paintProofStep() {
+  for (const related of sceneSvg.querySelectorAll("[data-proof-step]")) {
+    related.setAttribute("aria-pressed", String(related.dataset.proofStep === proofStep));
+  }
+}
+
+function toggleProofStep(key) {
+  if (board === "knowledge") return;
+  proofStep = key === proofStep ? null : key;
+  paintProofStep();
+  if (key) {
+    closeComposer(false);
+    $("run-announcement").textContent = proofStep ? "Один шаг подсвечен в трёх представлениях доказательства." : "Подсветка снята.";
+  }
+}
+
 function showBoard(kind, keepCamera = false) {
   if (!scene || !boards[kind]) return;
   if (workspace.dataset.overview === "true") setOverview(false);
   closeInspector();
-  if (board !== kind) {
+  if (board === "knowledge") {
     figureSelection.clear();
     if (entryAnchor?.place || entryAnchor?.selection.length) {
       entryAnchor.place = false;
@@ -893,31 +933,42 @@ function showBoard(kind, keepCamera = false) {
       $("composer-caption").textContent = "Запрос на полотне";
     }
   }
-  keepCamera &&= board === kind && Boolean(camera);
+  keepCamera &&= board !== "knowledge" && Boolean(camera);
   board = kind;
-  const [title, empty, hint] = boards[kind];
-  $("canvas-title").textContent = title;
+  updateUndoControl();
+  const liveIds = new Set(scene.drawing.objects.map(({ id }) => id));
+  for (const id of figureSelection) if (!liveIds.has(id)) figureSelection.delete(id);
+  const proofRun = proofOverride?.id ?? scene.proofRun;
+  if (proofRunForSelection !== proofRun) {
+    proofRunForSelection = proofRun;
+    proofStep = null;
+  }
+  const [, empty, hint] = boards[kind];
+  $("canvas-title").textContent = "Полотно Digit";
   $("scene-empty-title").textContent = empty;
   $("scene-empty-hint").textContent = hint;
   $("stage").hidden = true;
   $("empty").hidden = true;
   $("counts").hidden = true;
   sceneSvg.removeAttribute("hidden");
-  $("scene-empty").hidden = hasBoardContent(kind);
-  $("scene-switch").value = kind;
-  sceneBounds = drawBoard(sceneSvg, scene, kind, { selected: figureSelection, width: viewport.clientWidth });
+  $("scene-empty").hidden = Object.keys(boards).some(hasBoardContent) || Boolean(proofOverride?.proofGraph);
+  $("knowledge-toggle").textContent = "Граф знаний";
+  $("knowledge-toggle").setAttribute("aria-pressed", "false");
+  const shown = proofOverride ? { ...scene, proof: proofOverride.proofGraph } : scene;
+  sceneBounds = drawBoard(sceneSvg, shown, kind, { selected: figureSelection, width: viewport.clientWidth, slots: placeArtifacts(shown) });
+  paintProofStep();
   const downloadable = $("export-scene");
-  downloadable.hidden = !hasBoardContent(kind);
+  downloadable.hidden = $("scene-empty").hidden === false;
   if (!downloadable.hidden) {
     const copy = sceneSvg.cloneNode(true);
     copy.removeAttribute("id");
-    copy.querySelectorAll("[data-selection-outline]").forEach((outline) => outline.remove());
+    copy.querySelectorAll("[data-selection-outline], [data-proof-highlight]").forEach((outline) => outline.remove());
     const { x, y, w, h } = sceneBounds;
     copy.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
     copy.setAttribute("width", `${w}`);
     copy.setAttribute("height", `${h}`);
     copy.setAttribute("font-family", "system-ui, sans-serif");
-    downloadable.download = `digit-${kind}.svg`;
+    downloadable.download = "digit-canvas.svg";
     downloadable.href = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(copy));
   }
   if (keepCamera) renderCamera();
@@ -928,8 +979,11 @@ function showRun(turn) {
   if (!turn) return;
   ++openingCatalog;
   activeRun = turn.id;
-  if (turn.view && (board !== turn.view || turn.sceneRun)) showBoard(turn.view, Boolean(turn.placed || turn.keepView));
-  if (turn.proofGraph && scene?.proofRun === String(turn.id)) showBoard("proof");
+  if (turn.proofGraph) {
+    proofOverride = scene?.proofRun === String(turn.id) ? null : turn;
+    showBoard("proof");
+  } else if (turn.view && (board !== turn.view || turn.sceneRun)) showBoard(turn.view, Boolean(turn.placed || board === turn.view && turn.keepView));
+  else if (board === "knowledge") showBoard(scene.lastView || "drawing");
   $("run-switch").value = String(turn.id);
   feedback($("graph-feedback"), "");
   renderRun(turn);
@@ -957,19 +1011,33 @@ $("run-switch").addEventListener("change", (event) => {
   toolMenu.open = false;
   showRun([...graph.dialogue, ...scene.history].find((turn) => String(turn.id) === event.target.value));
 });
-$("scene-switch").addEventListener("change", (event) => {
+$("knowledge-toggle").addEventListener("click", () => {
   toolMenu.open = false;
   closeComposer(false);
-  if (event.target.value === "knowledge") setOverview(true);
-  else showBoard(event.target.value);
+  if (board === "knowledge") showBoard(scene.lastView || "drawing");
+  else setOverview(true);
 });
 document.addEventListener("pointerdown", (event) => {
   if (toolMenu.open && !toolMenu.contains(event.target)) toolMenu.open = false;
 });
 $("export-scene").addEventListener("click", () => { toolMenu.open = false; });
+$("undo-drawing").addEventListener("click", undoDrawingAction);
+
+async function undoDrawingAction() {
+  if (board === "knowledge" || undoPending || !scene?.drawingUndo?.length) return;
+  toolMenu.open = false;
+  closeComposer();
+  undoPending = true;
+  updateUndoControl();
+  try { await submitWorkspace("Отмени последнее изменение рисунка"); }
+  catch (error) { feedback($("graph-feedback"), error.message, true); }
+  finally { undoPending = false; updateUndoControl(); }
+}
 window.addEventListener("resize", () => {
-  if (board === "proof" && scene?.proof) showBoard("proof");
-  else if (board !== "knowledge") resizeBoard();
+  if (board !== "knowledge") {
+    resizeBoard();
+    if (scene?.proof || proofOverride) showBoard(board, board !== "proof");
+  }
   positionComposer();
 });
 
@@ -978,8 +1046,9 @@ async function load(id = null, focus = false) {
   graph = await api("graph");
   if (initial) {
     restorePositions();
-    const [{ sceneTransaction }, renderer] = await Promise.all([sceneModule, sceneRenderer]);
+    const [{ sceneTransaction, placeArtifacts: layout }, renderer] = await Promise.all([sceneModule, sceneRenderer]);
     drawBoard = renderer.drawWorkspace;
+    placeArtifacts = layout;
     ({ scene } = await sceneTransaction(graph.layout_id));
   }
   $("counts").textContent = "Заметок: " + graph.notes.length + " · MCP: " + graph.mcp.length;
@@ -1012,8 +1081,8 @@ viewport.addEventListener("pointerdown", (event) => {
   pendingTap = null;
   toolMenu.open = false;
   if (board !== "knowledge") {
-    const object = event.target.closest("#scene-graphic g[role=img]");
-    drag = { scene: true, object, ready: Boolean(camera), pointer: event.pointerId,
+    const object = event.target.closest("#scene-graphic g[role=img], #scene-graphic [data-proof-step]");
+    drag = { scene: true, object, artifact: event.target.closest("[data-workspace-artifact]"), ready: Boolean(camera), pointer: event.pointerId,
       startX: event.clientX, startY: event.clientY, x: camera?.x, y: camera?.y };
     viewport.setPointerCapture(event.pointerId);
     return;
@@ -1054,7 +1123,8 @@ function endDrag(event) {
   if (finished.id && finished.moved) rememberPosition(finished.target);
   if (event.type === "pointerup" && !finished.moved && !finished.id) {
     const objectId = finished.object?.getAttribute("data-object-id");
-    if (!finished.object || objectId) pendingTap = { clientX: event.clientX, clientY: event.clientY, objectId,
+    const proofKey = finished.object?.getAttribute("data-proof-step");
+    if (!finished.object || objectId || proofKey) pendingTap = { clientX: event.clientX, clientY: event.clientY, objectId, proofKey, place: !finished.artifact,
       additive: event.shiftKey || event.pointerType === "touch" && !composer.hidden && figureSelection.size > 0 };
   }
   setTimeout(() => { if (drag === finished) drag = null; });
@@ -1068,10 +1138,12 @@ viewport.addEventListener("click", (event) => {
   event.preventDefault();
   // Focus on the trusted click, after the pointer/touch sequence. This also opens the soft keyboard.
   if (tap.objectId) selectFigure(tap.objectId, tap);
+  else if (tap.proofKey) toggleProofStep(tap.proofKey);
   else {
+    toggleProofStep(null);
     figureSelection.clear();
     paintSelection();
-    openComposer("dialogue", { ...tap, place: true });
+    openComposer("dialogue", tap);
   }
 });
 viewport.addEventListener("wheel", (event) => {
@@ -1092,7 +1164,7 @@ function zoomWorkspace(factor, x = viewport.clientWidth / 2, y = viewport.client
 }
 $("zoom-in").addEventListener("click", () => zoomWorkspace(1.2));
 $("zoom-out").addEventListener("click", () => zoomWorkspace(1 / 1.2));
-$("fit").addEventListener("click", () => board === "knowledge" ? fit() : fitBoard());
+$("fit").addEventListener("click", () => { toolMenu.open = false; if (board === "knowledge") fit(); else fitBoard(true); });
 function setOverview(overview) {
   if (overview) showKnowledge();
   workspace.dataset.overview = String(overview);
@@ -1143,7 +1215,7 @@ const editorFields = { dialogue: "message", text: "note", definition: "definitio
 
 function canvasPoint(clientX, clientY) {
   const matrix = sceneSvg.getScreenCTM();
-  if (!matrix || !camera || board !== "drawing") return null;
+  if (!matrix || !camera || board === "knowledge") return null;
   const point = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
   return { x: point.x, y: point.y };
 }
@@ -1158,7 +1230,7 @@ function paintSelection() {
 }
 
 function selectFigure(id, { clientX, clientY, additive = false } = {}) {
-  if (board !== "drawing" || !scene?.drawing.objects.some((node) => node.id === id)) return;
+  if (board === "knowledge" || !scene?.drawing.objects.some((node) => node.id === id)) return;
   if (!additive) figureSelection.clear();
   if (additive && figureSelection.has(id)) figureSelection.delete(id);
   else figureSelection.add(id);
@@ -1172,7 +1244,7 @@ function positionComposer() {
   const marker = $("placement-point");
   let x = rect.left + rect.width * entryAnchor.fx, y = rect.top + rect.height * entryAnchor.fy;
   if (entryAnchor.place && !entryAnchor.point) entryAnchor.point = canvasPoint(x, y);
-  const project = entryAnchor.point && board === "drawing" && sceneSvg.getScreenCTM();
+  const project = entryAnchor.point && board !== "knowledge" && sceneSvg.getScreenCTM();
   if (project) {
     const position = new DOMPoint(entryAnchor.point.x, entryAnchor.point.y).matrixTransform(project);
     x = position.x;
@@ -1212,9 +1284,9 @@ function openComposer(tab = "dialogue", { clientX, clientY, place = false, voice
     window.digitLiveVoice?.stop();
   }
   composer.dataset.voice = String(voice);
-  const selection = tab === "dialogue" && board === "drawing" ? [...figureSelection] : [];
+  const selection = tab === "dialogue" && board !== "knowledge" ? [...figureSelection] : [];
   entryAnchor = { fx: (x - rect.left) / rect.width, fy: (y - rect.top) / rect.height,
-    place: place && board === "drawing", point: place ? canvasPoint(x, y) : null, selection };
+    place: place && board !== "knowledge", point: place ? canvasPoint(x, y) : null, selection };
   for (const [name, id] of Object.entries(panels)) {
     $(id).hidden = name !== tab;
   }
@@ -1236,13 +1308,26 @@ new ResizeObserver(positionComposer).observe(composer);
 new ResizeObserver(() => { if (board === "proof") fitBoard(); }).observe($("run-graph"));
 $("add-first").addEventListener("click", () => openComposer("text"));
 document.addEventListener("keydown", (event) => {
+  const editing = event.target.closest("input, textarea, select, [contenteditable=true]");
+  if (!event.isComposing && !editing && !event.repeat && !event.altKey && !event.shiftKey
+    && (event.metaKey || event.ctrlKey) && (event.code === "KeyZ" || event.key.toLowerCase() === "z") && board !== "knowledge") {
+    event.preventDefault();
+    undoDrawingAction();
+    return;
+  }
   if (event.key === "Escape") {
     if (!composer.hidden) closeComposer();
     else if (inspector.open) closeInspector();
     else if (toolMenu.open) toolMenu.open = false;
+    else toggleProofStep(null);
   }
-  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey
-    || event.target.closest("input, textarea, select, [contenteditable=true]")) return;
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || editing) return;
+  const proofTarget = event.target.closest("[data-proof-step]");
+  if ((event.key === "Enter" || event.key === " ") && proofTarget) {
+    event.preventDefault();
+    toggleProofStep(proofTarget.dataset.proofStep);
+    return;
+  }
   const figure = event.target.closest("[data-object-id]");
   if (event.key === "Enter" && figure) {
     event.preventDefault();
@@ -1297,6 +1382,7 @@ async function submitWorkspace(text, voice = false, point = null, selection = []
       draft.proof = turn.proofGraph;
       draft.proofRun = String(turn.id);
       draft.lastView = "proof";
+      placeArtifacts(draft);
     }
     return true;
   });
@@ -1306,7 +1392,7 @@ async function submitWorkspace(text, voice = false, point = null, selection = []
   return turn;
 }
 
-window.digitLiveVoice?.connect((text) => submitWorkspace(text, true, null, board === "drawing" ? [...figureSelection] : []));
+window.digitLiveVoice?.connect((text) => submitWorkspace(text, true, null, board !== "knowledge" ? [...figureSelection] : []));
 
 reportAction($("text-form"), async (fields, status) => {
   const note = await api("remember", { text: fields.text, source: fields.source.trim() || "Заметка с полотна" });

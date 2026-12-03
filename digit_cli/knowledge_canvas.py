@@ -250,6 +250,31 @@ class Canvas:
         return self._route(text)
 
     def _route(self, text: str) -> dict:
+        body = re.sub(r"^(?:разбери(?: текст)?|силлогизм|проверь(?: вывод)?|докажи)\s*[:：]\s*", "",
+                      text.strip(), flags=re.IGNORECASE)
+        saving = re.match(r"^запомни\s*(?:[：:]|текст\b)", body, re.IGNORECASE)
+        if not saving and (syllogism := re.fullmatch(r"([\s\S]+?[.;!])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)", body, re.IGNORECASE)):
+            return self.infer(syllogism[2], premises=syllogism[1])
+        if not saving and (candidate := re.fullmatch(r"([\s\S]+[.;!])\s*([^.;!?]+\?)", body)):
+            if local_proof := self.infer(candidate[2], premises=candidate[1], implicit=True):
+                return local_proof
+        if note := re.fullmatch(r"(разбери(?: текст)?|запомни текст)\s*[:：]\s*(.+)", text.strip(), re.IGNORECASE | re.DOTALL):
+            if not self.flang_module:
+                return {"status": "clarify", "reply": "Для разбора текста нужен локальный модуль Flang."}
+            try:
+                reading = _flang_read(note[2], self.flang_module, self.graph.flang_context()[0])
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return {"status": "clarify", "reply": "Не удалось запустить локальный разбор Flang."}
+            saved = note[1].casefold() == "запомни текст"
+            options = []
+            if saved:
+                record = self.graph.remember(note[2], "Заметка с полотна", reading)
+                options = [{"label": "Открыть заметку", "node": f"note:{record['note_id']}"}]
+            sentences = reading["sentences"]
+            parsed = sum(item["status"] == "read" for item in sentences)
+            return {"status": "text-reading", "reply": f"{'Текст сохранён' if saved else 'Текст не сохранён в знания'}. "
+                    f"Разобрано предложений: {parsed} из {len(sentences)}.", "textReading": reading,
+                    "understood": ["Разбор текста · Flang"], "options": options}
         if calculation := _calculation(text):
             return calculation
         if search := re.fullmatch(r"(найди в интернете|найди в википедии|погугли)[ :]+(.{1,240})", text.strip(), re.IGNORECASE):
@@ -329,12 +354,8 @@ class Canvas:
                 if all(subjects):
                     return self.compare(*subjects)
 
-        assertion = re.fullmatch(r"(?:а\s+)?(?:верно|правда|следует) ли\s*,\s*что\s+(.+)",
+        assertion = re.fullmatch(r"(?:(?:а\s+)?(?:верно|правда|следует) ли\s*,\s*что|(?:проверь|докажи)\s*,\s*что)\s+(.+)",
                                  text.strip(), re.IGNORECASE)
-        syllogism = re.fullmatch(r"(?:силлогизм\s*:\s*)?([\s\S]+?[.;])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)",
-                                  text.strip(), re.IGNORECASE)
-        if syllogism:
-            return self.infer(syllogism[2], premises=syllogism[1])
         if re.match(r"^силлогизм(?:[ :：]|$)", question):
             return {"status": "clarify", "reply": "Укажи посылки и вывод. Например: «Все люди смертны. "
                     "Сократ — человек. Следовательно, Сократ смертен»."}
@@ -540,10 +561,10 @@ class Canvas:
             summary = "Вот что говорят определения. Для более точного сравнения можно добавить в граф свойства обоих понятий."
         return {**result, "reply": " ".join([summary, *quotes])}
 
-    def infer(self, assertion: str, *, premises: str | None = None) -> dict:
+    def infer(self, assertion: str, *, premises: str | None = None, implicit: bool = False) -> dict | None:
         result = {"status": "inference", "understood": ["Проверка по графу · Flang"]}
         if self.flang_module is None:
-            return {**result, "reply": "Для проверки по графу нужен локальный модуль Flang."}
+            return None if implicit else {**result, "reply": "Для проверки по графу нужен локальный модуль Flang."}
         assertion = assertion.strip().rstrip("?!. ")
         definitions, notes = self.graph.flang_context()
         # A question in a note isn't an assertion. Flang's reader strips punctuation.
@@ -563,12 +584,12 @@ class Canvas:
             goal, *readings = read_batch(self.flang_module, [assertion, *(text for text, _ in candidates)],
                                           lexicon(definitions))
         except (OSError, ValueError, subprocess.SubprocessError):
-            return {**result, "reply": "Не удалось запустить локальный разбор Flang."}
+            return None if implicit else {**result, "reply": "Не удалось запустить локальный разбор Flang."}
         certificate = {"assertion": assertion}
         verdict, sources, reason = check(goal, list(zip(readings, (src for _, src in candidates), strict=True)),
-                                         certificate=certificate)
+                                         certificate=certificate, require_premise=implicit)
         if verdict == "unread":
-            return {**result, "reply": f"Flang не смог проверить это утверждение. {reason}".strip()}
+            return None if implicit else {**result, "reply": f"Flang не смог проверить это утверждение. {reason}".strip()}
         if verdict == "unknown":
             return {**result, "proofGraph": certificate, "reply": "Из разобранных утверждений не следует ни это, ни обратное."}
         heading = {
