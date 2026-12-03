@@ -57,8 +57,28 @@ function reference(drawing, text, grounding) {
   const kind = ref && shapeOf(ref[1], grounding);
   const matching = kind ? drawing.objects.filter((object) => object.kind === kind && (!ref[2] || object.ordinal === Number(ref[2]))) : [];
   if (matching.length === 1) return { object: matching[0] };
-  return { error: matching.length ? `Какой именно? На холсте есть: ${matching.map(({ label }) => label).join(", ")}. Укажи номер.`
+  return { options: matching, error: matching.length ? `Какой именно? На холсте есть: ${matching.map(({ label }) => label).join(", ")}. Выбери на полотне или укажи номер.`
     : `Не вижу на холсте фигуру «${text}».` };
+}
+
+const candidates = (ref) => ref.object ? [ref.object] : ref.options || [];
+function bind(ref, id) {
+  if (!id) return ref;
+  const object = candidates(ref).find((item) => item.id === id);
+  return object ? { object } : { error: "Выбор больше не подходит. Укажи фигуру заново." };
+}
+function askFigures(message, detail, refs, labels) {
+  const result = clarify("drawing", message, detail);
+  const slots = refs.map((ref, i) => ({ label: labels[i], ids: candidates(ref).map(({ id }) => id) }));
+  if (slots.every(({ ids }) => ids.length) && (slots.length === 1 || new Set(slots.flatMap(({ ids }) => ids)).size > 1)) {
+    result.clarification = { slots };
+  }
+  return result;
+}
+
+function contextFigure(objects, selection) {
+  const selected = selectedObjects({ objects }, selection)?.map(({ object }) => object).filter(Boolean);
+  return selected?.length === 1 ? { object: selected[0] } : { options: selected?.length ? selected : objects };
 }
 
 function connectionPair(drawing, input, grounding) {
@@ -70,7 +90,7 @@ function connectionPair(drawing, input, grounding) {
   return resolved.length === 1 ? resolved[0] : splits.length === 1 ? splits[0] : null;
 }
 
-function renameDrawing(drawing, text, grounding, selection) {
+function renameDrawing(drawing, text, grounding, selection, choice) {
   const command = clean(text).replace(/^(?:(?:а|теперь|и)\s+)*(?:назови|переименуй)\s*/iu, "");
   const contextual = command.match(/^(?:(?:этот|эту|эту же|выбранный|выбранную)\s+([а-яё]+)|е[её]|его)\s+(.+)$/iu);
   const quotedName = /^(?:«[^»]+»|"[^"]+")$/u.test(command);
@@ -78,13 +98,13 @@ function renameDrawing(drawing, text, grounding, selection) {
   const numbered = !contextual && command.match(/^([а-яё]+\s*#?\s*\d{1,3})\s+(.+)$/iu);
   const target = explicit ? explicit[1] || explicit[2] || explicit[3] : numbered?.[1];
   const name = plain(explicit?.[4] || numbered?.[2] || contextual?.[2] || command);
-  const refs = target ? [reference(drawing, target, grounding)] : selectedObjects(drawing, selection);
-  const error = refs?.find((ref) => ref.error)?.error;
-  if (error || refs?.length !== 1 || !refs[0].object) {
-    return clarify("drawing", error || "Выдели одну фигуру, затем напиши «Назови её API».", "Для переименования нужна одна фигура.");
-  }
-  const object = refs[0].object;
   const descriptor = contextual?.[1] && shapeOf(key(contextual[1]), grounding);
+  const candidate = target ? reference(drawing, target, grounding) : contextFigure(drawing.objects, selection);
+  if (!candidate.object && descriptor && candidate.options) candidate.options = candidate.options.filter(({ kind }) => kind === descriptor);
+  const ref = bind(candidate, choice);
+  if (!ref.object) return askFigures(ref.error || "Выдели одну фигуру, затем напиши «Назови её API».",
+    "Для переименования нужна одна фигура.", [ref], ["Какую фигуру назвать?"]);
+  const object = ref.object;
   if (descriptor && object.kind !== descriptor) return clarify("drawing", `Выделен «${object.label}», но команда указывает на другую фигуру.`, "Имя не изменено.");
   const normalized = key(name);
   if (!/^[\p{L}\p{N}][\p{L}\p{N} ._/#()\u002d]{0,47}$/u.test(name)) {
@@ -122,7 +142,7 @@ function separatePoint(drawing, start, dx, dy) {
   return { x, y };
 }
 
-function newShape(scene, name, direction, anchor, grounding, point = null) {
+function newShape(scene, name, direction, anchor, grounding, point = null, choice) {
   const d = scene.drawing, kind = shapeOf(name, grounding);
   if (!kind) return clarify("drawing", "Пока могу нарисовать круг, квадрат или окружность.", `Неизвестный вид фигуры: «${name}».`);
   if (d.objects.length >= 100) return clarify("drawing", "На холсте уже 100 фигур.", "Достигнут лимит фигур текущего холста.");
@@ -130,10 +150,13 @@ function newShape(scene, name, direction, anchor, grounding, point = null) {
   const [dx, dy] = shifts[direction] || [168, 0];
   const tapped = !anchor && Number.isFinite(point?.x) && Number.isFinite(point?.y)
     && Math.abs(point.x) <= 100000 && Math.abs(point.y) <= 100000;
-  const base = anchor ? reference(d, anchor, grounding) : { object: tapped ? null : d.objects.at(-1) };
-  if (base.error) return clarify("drawing", base.error, "Опорная фигура не определена однозначно; холст не изменён.");
+  const base = anchor ? bind(reference(d, anchor, grounding), choice) : { object: tapped ? null : d.objects.at(-1) };
+  if (base.error) return askFigures(base.error, "Опорная фигура не определена однозначно; холст не изменён.", [base], ["Относительно какой фигуры?"]);
   const position = tapped ? { x: Math.round(point.x), y: Math.round(point.y) }
     : base.object ? separatePoint(d, { x: base.object.x + dx, y: base.object.y + dy }, dx, dy) : { x: 0, y: 0 };
+  if (Math.abs(position.x) > 100000 || Math.abs(position.y) > 100000) {
+    return clarify("drawing", "Точка выходит за границы полотна. Выбери другое место.", "Фигура не добавлена.");
+  }
   const ordinal = 1 + d.objects.filter((node) => node.kind === kind).length;
   const object = { id: id(scene), kind, ordinal, label: `${shapes[kind].label} ${ordinal}`, ...position };
   d.objects.push(object);
@@ -148,14 +171,22 @@ function newShape(scene, name, direction, anchor, grounding, point = null) {
   ]), placed: tapped };
 }
 
-function connectDrawing(scene, pair, grounding, selection) {
+function connectDrawing(scene, pair, grounding, selection, choices) {
   const d = scene.drawing;
   const selected = !pair && selectedObjects(d, selection);
-  const refs = pair ? pair.map((part) => reference(d, part, grounding))
+  let refs = pair ? pair.map((part) => reference(d, part, grounding))
     : selected || d.focus.map((value) => ({ object: d.objects.find((node) => node.id === value) }));
+  if (!pair && (refs.length !== 2 || refs.some(({ object }) => !object))) {
+    const subset = selected?.map(({ object }) => object).filter(Boolean) || [];
+    refs = subset.length === 1 ? [{ object: subset[0] }, { options: d.objects.filter((node) => node !== subset[0]) }]
+      : Array.from({ length: 2 }, () => ({ options: subset.length ? subset : d.objects }));
+    if (!choices.length) return askFigures("Какие две фигуры соединить? Например: «Соедини круг 1 и квадрат 1».",
+      "Нужны два однозначно определённых объекта; связи не изменены.", refs, ["Первая фигура", "Вторая фигура"]);
+  }
+  refs = refs.map((ref, i) => bind(ref, choices[i]));
   const error = refs.find((ref) => ref.error)?.error;
-  if (error || refs.length !== 2 || refs.some((ref) => !ref.object)) return clarify("drawing", error || "Какие две фигуры соединить? Например: «Соедини круг 1 и квадрат 1».",
-    "Нужны два однозначно определённых объекта; связи не изменены.");
+  if (error || refs.length !== 2 || refs.some((ref) => !ref.object)) return askFigures(error || "Какие две фигуры соединить? Например: «Соедини круг 1 и квадрат 1».",
+    "Нужны два однозначно определённых объекта; связи не изменены.", refs, ["Первая фигура", "Вторая фигура"]);
   const [a, b] = refs.map((ref) => ref.object);
   if (a.id === b.id) return clarify("drawing", "Укажи две разные фигуры.", `Обе ссылки указывают на ${a.label}.`);
   const exists = d.edges.some(({ from, to }) => (from === a.id && to === b.id) || (from === b.id && to === a.id));
@@ -163,23 +194,24 @@ function connectDrawing(scene, pair, grounding, selection) {
   d.focus = [a.id, b.id];
   return reply("drawing", exists ? "Эти фигуры уже соединены." : `Соединил «${a.label}» и «${b.label}».`, [
     step("intent", "Соединить фигуры", "Добавление связи между существующими объектами."),
-    step("context", `${a.label} → ${b.label}`, pair ? "Фигуры найдены по именам и номерам."
+    step("context", `${a.label} → ${b.label}`, choices.length ? "Пара подтверждена кликами на полотне." : pair ? "Фигуры найдены по именам и номерам."
       : selected ? "«Их» — две выделенные фигуры." : "«Их» — пара объектов из последней операции на холсте."),
     step("result", exists ? "Связь уже есть" : "Связь сохранена", `${a.id} → ${b.id}`),
   ]);
 }
 
-function editDrawing(scene, size, move, grounding, selection) {
+function editDrawing(scene, size, move, grounding, selection, choice) {
   const d = scene.drawing;
   const target = size ? size[1] || size[4] : move[1];
   const explicit = target && !contextualTarget.test(target);
-  const refs = explicit ? [reference(d, target, grounding)] : selectedObjects(d, selection);
-  const error = refs?.find((ref) => ref.error)?.error;
-  if (error || refs?.length !== 1 || !refs[0].object) {
-    return clarify("drawing", error || "Выдели одну фигуру или укажи её имя с номером.", "Холст не изменён: для команды нужно выбрать одну фигуру.");
+  const ref = bind(explicit ? reference(d, target, grounding) : contextFigure(d.objects, selection), choice);
+  if (!ref.object) {
+    return askFigures(ref.error || "Выдели одну фигуру или укажи её имя с номером.", "Холст не изменён: для команды нужно выбрать одну фигуру.",
+      [ref], ["Какую фигуру изменить?"]);
   }
-  const object = refs[0].object;
-  const context = step("context", object.label, explicit ? "Фигура найдена по имени." : "Команда ссылается на выделенную фигуру.");
+  const object = ref.object;
+  const context = step("context", object.label, choice ? "Фигура подтверждена на полотне."
+    : explicit ? "Фигура найдена по имени." : "Команда ссылается на выделенную фигуру.");
   if (size) {
     const positive = size[2] ? ["больше", "крупнее"].includes(size[2]) : size[3] === "увеличь";
     const before = radiusOf(object);
@@ -245,12 +277,12 @@ export function isSceneCommand(text, scene, board) {
       || /^(?:[cс]?[123]|первый уровень|второй уровень|третий уровень|отмени схему)$/u.test(q)));
 }
 
-export function executeScene(scene, text, grounding = null, board = null, point = null, selection = null) {
+export function executeScene(scene, text, grounding = null, board = null, point = null, selection = null, choices = []) {
   const q = unlead(key(text));
   if (undoCommand.test(q)) return !board || board === "drawing" || q.endsWith("рисунка") ? undoDrawing(scene) : null;
-  if (renameCommand.test(q)) return renameDrawing(scene.drawing, text, grounding, selection);
+  if (renameCommand.test(q)) return renameDrawing(scene.drawing, text, grounding, selection, choices[0]);
   const size = q.match(editSize), move = q.match(editPosition);
-  if (size || move) return editDrawing(scene, size, move, grounding, selection);
+  if (size || move) return editDrawing(scene, size, move, grounding, selection, choices[0]);
   if (q === "отмени схему" && scene.draft) {
     const { type } = scene.draft;
     scene.draft = null;
@@ -328,9 +360,9 @@ export function executeScene(scene, text, grounding = null, board = null, point 
   const draw = q.match(/^(?:нарисуй|начерти|добавь)(?: мне)? (?:простой |простую )?(.+)$/u);
   if (draw) {
     const positionFirst = draw[1].match(/^(справа|слева|выше|ниже|над|под)(?: от)? (.+?) ([а-я]+)$/u);
-    if (positionFirst) return newShape(scene, positionFirst[3], positionFirst[1], positionFirst[2], grounding);
+    if (positionFirst) return newShape(scene, positionFirst[3], positionFirst[1], positionFirst[2], grounding, null, choices[0]);
     const shapeFirst = draw[1].match(/^([а-я]+) (справа|слева|выше|ниже|над|под)(?: от)? (.+)$/u);
-    if (shapeFirst) return newShape(scene, shapeFirst[1], shapeFirst[2], shapeFirst[3], grounding);
+    if (shapeFirst) return newShape(scene, shapeFirst[1], shapeFirst[2], shapeFirst[3], grounding, null, choices[0]);
     if (shapeOf(draw[1], grounding)) return newShape(scene, draw[1], null, null, grounding, point);
     if (/^(?:справа|слева|выше|ниже|над|под)\s|\s(?:справа|слева|выше|ниже|над|под)\s/u.test(draw[1])) {
       return clarify("drawing", "Укажи вид фигуры и существующую опору: «Нарисуй справа от круга квадрат».", "Пространственная команда разобрана не полностью.");
@@ -338,9 +370,9 @@ export function executeScene(scene, text, grounding = null, board = null, point 
   }
   const link = q.match(/^(?:соедини|свяжи)(?: (.+))?$/u);
   if (link) {
-    if (link[1] === "их" || !link[1] && selection?.length) return connectDrawing(scene, null, grounding, selection);
+    if (link[1] === "их" || !link[1]) return connectDrawing(scene, null, grounding, selection, choices);
     const pair = connectionPair(scene.drawing, link[1], grounding);
-    if (pair?.length === 2) return connectDrawing(scene, pair, grounding);
+    if (pair?.length === 2) return connectDrawing(scene, pair, grounding, null, choices);
     return clarify("drawing", "Какие фигуры соединить? Например: «Соедини их» или «Соедини круг 1 и квадрат 1».", "Пара фигур не задана.");
   }
   return null;
@@ -380,19 +412,19 @@ export async function sceneTransaction(namespace, update = null) {
 
 export function sceneTurn(scene, result, text, grounding) {
   const turn = { ...result, id: `s${scene.next++}`, text, grounding, sceneRun: true,
-    decision: [...(grounding ? [step("language", grounding.grammar, grounding.detail)] : []), ...result.trace] };
-  scene.history = [...scene.history.slice(-29), turn];
+    decision: [...(grounding ? [step("language", grounding.grammar, grounding.detail)] : []), ...(result.trace || [])] };
+  scene.history = [...scene.history.slice(-49), turn];
   scene.lastRunId = turn.id;
   return turn;
 }
 
-export async function runSceneCommand(namespace, text, { board, point, selection, inspect, current } = {}) {
+export async function runSceneCommand(namespace, text, { board, point, selection, choices, inspect, current } = {}) {
   const state = current || (await sceneTransaction(namespace)).scene;
   if (!isSceneCommand(text, state, board)) return null;
   const grounding = undoCommand.test(unlead(key(text))) ? null : await inspect?.(text);
   const next = await sceneTransaction(namespace, (draft) => {
     const before = structuredClone(draft.drawing);
-    const result = executeScene(draft, text, grounding, board, point, selection);
+    const result = executeScene(draft, text, grounding, board, point, selection, Array.isArray(choices) ? choices : []);
     if (!result) return null;
     if (result.view === "drawing" && result.status === "scene" && !result.undo &&
       (JSON.stringify(before.objects) !== JSON.stringify(draft.drawing.objects) || JSON.stringify(before.edges) !== JSON.stringify(draft.drawing.edges))) {

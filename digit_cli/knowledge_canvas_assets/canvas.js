@@ -45,11 +45,13 @@ const revision = document.body.dataset.canvasBuild || "";
 const assetVersion = revision ? `?v=${revision}` : "";
 const sceneModule = import(`./workspace-scene.js${assetVersion}`);
 const sceneRenderer = import(`./workspace-draw.js${assetVersion}`);
+const documentModule = () => import(`./workspace-file.js${assetVersion}`);
 const sceneSvg = $("scene-graphic");
 const composer = $("point-composer");
 const toolMenu = $("tool-menu");
 const figureSelection = new Set();
 let proofStep = null, proofRunForSelection = null, undoPending = false;
+let proofEdit = null, pendingChoice = null, workspaceId = null;
 let entryAnchor = null;
 const boards = {
   drawing: ["Холст", "Кликни в любом месте", "Нарисуй фигуру, задай вопрос или напиши посылки и вывод."],
@@ -59,6 +61,21 @@ const boards = {
 };
 let scene, board = "drawing", sceneBounds, camera, drawBoard, placeArtifacts, proofOverride;
 $("app").hidden = false;
+
+const workspaceKey = () => "digit-open-document:" + graph.layout_id;
+function storedWorkspace() {
+  try {
+    const stored = localStorage.getItem(workspaceKey());
+    if (/^[a-f0-9-]{36}$/u.test(stored || "")) return graph.layout_id + ":doc:" + stored;
+  } catch { /* Documents still work with browser storage disabled. */ }
+  return null;
+}
+
+function documentNotes() {
+  if (workspaceId) return scene.documentNotes || [];
+  const definitions = new Map((graph?.definitions || []).map((note) => [note.note_id, note.term]));
+  return (graph?.notes || []).map(({ id, term, body, source }) => ({ body, source, term: term || definitions.get(id) }));
+}
 
 function restorePositions() {
   try {
@@ -785,6 +802,28 @@ function renderRun(turn) {
   const reply = element("section", "", "flow-answer");
   reply.dataset.step = "result";
   reply.append(element("span", "Digit", "flow-kicker"), element("p", turn.reply));
+  const certificate = turn.proofGraph;
+  if (certificate?.inputs?.length) {
+    const sources = element("details", "", "proof-inputs");
+    const list = element("ol");
+    certificate.inputs.forEach((text, index) => {
+      const item = element("li");
+      item.append(button(text, () => openProofEdit(index)));
+      list.append(item);
+    });
+    sources.append(element("summary", `Посылки · ${certificate.inputs.length}`), list);
+    reply.append(sources);
+  }
+  if (certificate?.diagnostic) reply.append(element("p", certificate.diagnostic, "muted"));
+  if (certificate?.counterexample?.length) {
+    const model = element("details", "", "text-reading proof-model");
+    const list = element("ul");
+    for (const object of certificate.counterexample) {
+      list.append(element("li", `${object.name}: ${[...object.true, ...object.false.map((term) => "не " + term)].join(", ")}`));
+    }
+    model.append(element("summary", "Контрпример: посылки верны, вывод ложен"), list);
+    reply.append(model);
+  }
   if (turn.textReading?.sentences.length) {
     const reading = element("details", "", "text-reading");
     const sentences = element("ol");
@@ -822,16 +861,67 @@ function renderRun(turn) {
     const link = referenceLink(reference);
     if (link) reply.append(link);
   }
-  const dismiss = button("×", () => { $("run-graph").hidden = true; });
+  const choice = element("div", "", "choice-controls");
+  choice.id = "choice-controls";
+  reply.append(choice);
+  const dismiss = button("×", () => { clearChoice(); $("run-graph").hidden = true; });
   dismiss.id = "dismiss-result";
   dismiss.setAttribute("aria-label", "Скрыть ответ");
   flow.append(dismiss, analysis, reply);
   $("run-graph").replaceChildren(flow);
+  paintChoice();
+}
+
+function paintChoice() {
+  const state = pendingChoice;
+  const slots = state?.turn.clarification.slots || [];
+  const index = slots.findIndex((_, i) => !state.picks[i]);
+  const allowed = new Set(index < 0 ? [] : slots[index].ids.filter((id) => !state.picks.includes(id)
+    && slots.every((later, i) => i <= index || state.picks[i] || later.ids.some((other) => other !== id))));
+  for (const node of sceneSvg.querySelectorAll("[data-object-id]")) {
+    const id = node.dataset.objectId;
+    node.dataset.choice = state?.picks.includes(id) ? "picked" : allowed.has(id) ? "candidate" : "";
+    node.setAttribute("aria-description", node.dataset.choice === "picked" ? "Выбрано для уточнения"
+      : allowed.has(id) ? "Кандидат. Нажми Enter, чтобы выбрать" : figureSelection.has(id) ? "Фигура выделена" : "Клик для команды к фигуре");
+  }
+  const panel = $("choice-controls");
+  if (!panel) return;
+  panel.replaceChildren();
+  if (!state || state.turn.id !== activeRun) return;
+  const labels = state.picks.filter(Boolean).map((id) => scene.drawing.objects.find((item) => item.id === id)?.label || id);
+  const status = element("p", index < 0 ? `Выбрано: ${labels.join(" → ")}. Проверь и примени.`
+    : `${slots[index].label} Кликни подсвеченную фигуру.`, "feedback");
+  status.setAttribute("role", "status");
+  const controls = element("div", "", "turn-options");
+  const confirm = button("Применить выбор", async () => {
+    confirm.disabled = true;
+    try { await submitWorkspace(state.turn.text, false, state.point, state.selection, state.picks); }
+    catch (error) { feedback(status, error.message, true); confirm.disabled = false; }
+  });
+  confirm.disabled = index >= 0;
+  controls.append(confirm, button("Отменить выбор", clearChoice));
+  panel.append(status, controls);
+}
+
+function clearChoice() {
+  if (!pendingChoice) return;
+  pendingChoice = null;
+  paintChoice();
+}
+
+function pickCandidate(id) {
+  const state = pendingChoice;
+  const node = [...sceneSvg.querySelectorAll("[data-choice=candidate]")].find((item) => item.dataset.objectId === id);
+  if (!state || !node) return false;
+  state.picks[state.picks.findIndex((pick) => !pick)] = id;
+  paintChoice();
+  if (state.picks.every(Boolean)) $("choice-controls")?.querySelector("button")?.focus({ preventScroll: true });
+  return true;
 }
 
 function updateRunSwitch() {
   const picker = $("run-switch");
-  const turns = [...(graph.dialogue || []), ...(scene?.history || [])];
+  const turns = workspaceTurns();
   const placeholder = element("option", "Результаты · " + turns.length);
   placeholder.value = "";
   placeholder.disabled = true;
@@ -843,8 +933,10 @@ function updateRunSwitch() {
   picker.hidden = !turns.length;
   picker.value = activeRun === null ? "" : String(activeRun);
 }
+const workspaceTurns = () => [...(workspaceId ? [] : graph.dialogue || []), ...(scene?.history || [])];
 
 function showKnowledge() {
+  clearChoice();
   figureSelection.clear();
   board = "knowledge";
   updateUndoControl();
@@ -914,6 +1006,7 @@ function toggleProofStep(key) {
   if (board === "knowledge") return;
   proofStep = key === proofStep ? null : key;
   paintProofStep();
+  paintChoice();
   if (key) {
     closeComposer(false);
     $("run-announcement").textContent = proofStep ? "Один шаг подсвечен в трёх представлениях доказательства." : "Подсветка снята.";
@@ -944,7 +1037,7 @@ function showBoard(kind, keepCamera = false) {
     proofStep = null;
   }
   const [, empty, hint] = boards[kind];
-  $("canvas-title").textContent = "Полотно Digit";
+  $("canvas-title").textContent = workspaceId ? scene.documentTitle : "Полотно Digit";
   $("scene-empty-title").textContent = empty;
   $("scene-empty-hint").textContent = hint;
   $("stage").hidden = true;
@@ -975,10 +1068,16 @@ function showBoard(kind, keepCamera = false) {
   else fitBoard();
 }
 
-function showRun(turn) {
+function showRun(turn, input = null) {
   if (!turn) return;
+  clearChoice();
   ++openingCatalog;
   activeRun = turn.id;
+  if (turn.clarification && input) {
+    const slots = turn.clarification.slots;
+    const fixed = slots.map(({ ids }) => ids.length === 1 ? ids[0] : null);
+    pendingChoice = { turn, picks: new Set(fixed.filter(Boolean)).size === fixed.filter(Boolean).length ? fixed : fixed.map(() => null), ...input };
+  }
   if (turn.proofGraph) {
     proofOverride = scene?.proofRun === String(turn.id) ? null : turn;
     showBoard("proof");
@@ -1009,7 +1108,7 @@ function openGraphNode(id) {
 
 $("run-switch").addEventListener("change", (event) => {
   toolMenu.open = false;
-  showRun([...graph.dialogue, ...scene.history].find((turn) => String(turn.id) === event.target.value));
+  showRun(workspaceTurns().find((turn) => String(turn.id) === event.target.value));
 });
 $("knowledge-toggle").addEventListener("click", () => {
   toolMenu.open = false;
@@ -1049,8 +1148,20 @@ async function load(id = null, focus = false) {
     const [{ sceneTransaction, placeArtifacts: layout }, renderer] = await Promise.all([sceneModule, sceneRenderer]);
     drawBoard = renderer.drawWorkspace;
     placeArtifacts = layout;
-    ({ scene } = await sceneTransaction(graph.layout_id));
+    workspaceId = storedWorkspace();
+    ({ scene } = await sceneTransaction(workspaceId || graph.layout_id));
+    if (workspaceId && !scene.documentTitle) {
+      workspaceId = null;
+      ({ scene } = await sceneTransaction(graph.layout_id));
+    }
   }
+  if (workspaceId) {
+    graph.notes = (scene.documentNotes || []).map((note, i) => ({ ...note, id: "doc-" + (i + 1) }));
+    graph.definitions = graph.notes.filter(({ term }) => term).map((note) => ({ ...note, note_id: note.id }));
+    for (const field of ["facts", "skills", "runs", "mcp", "mcp_runs", "mcp_links"]) graph[field] = [];
+  }
+  $("home-document").hidden = !workspaceId;
+  for (const id of ["mcp-tab", "definition-tab"]) $(id).disabled = Boolean(workspaceId);
   $("counts").textContent = "Заметок: " + graph.notes.length + " · MCP: " + graph.mcp.length;
   const counts = Object.fromEntries((graph.catalog_groups || []).map((group) => [group.group, group.count]));
   const corpus = graph.course_corpus?.documents || 0;
@@ -1065,8 +1176,9 @@ async function load(id = null, focus = false) {
   if (initial) {
     if (location.hash !== "#graph") {
       showBoard(scene.lastView || "drawing");
-      const last = [...(graph.dialogue || []), ...scene.history].find((turn) => String(turn.id) === scene.lastRunId);
-      showRun(last || scene.history.at(-1) || graph.dialogue?.at(-1));
+      const turns = workspaceTurns();
+      const last = turns.find((turn) => String(turn.id) === scene.lastRunId);
+      showRun(last || turns.at(-1));
     }
   }
   if (id && nodes.has(id)) {
@@ -1081,7 +1193,7 @@ viewport.addEventListener("pointerdown", (event) => {
   pendingTap = null;
   toolMenu.open = false;
   if (board !== "knowledge") {
-    const object = event.target.closest("#scene-graphic g[role=img], #scene-graphic [data-proof-step]");
+    const object = event.target.closest("#scene-graphic g[role=img], #scene-graphic [data-proof-step], #scene-graphic [data-proof-edit]");
     drag = { scene: true, object, artifact: event.target.closest("[data-workspace-artifact]"), ready: Boolean(camera), pointer: event.pointerId,
       startX: event.clientX, startY: event.clientY, x: camera?.x, y: camera?.y };
     viewport.setPointerCapture(event.pointerId);
@@ -1124,7 +1236,9 @@ function endDrag(event) {
   if (event.type === "pointerup" && !finished.moved && !finished.id) {
     const objectId = finished.object?.getAttribute("data-object-id");
     const proofKey = finished.object?.getAttribute("data-proof-step");
-    if (!finished.object || objectId || proofKey) pendingTap = { clientX: event.clientX, clientY: event.clientY, objectId, proofKey, place: !finished.artifact,
+    const proofEditIndex = finished.object?.dataset.proofEdit;
+    if (!finished.object || objectId || proofKey || proofEditIndex !== undefined) pendingTap = { clientX: event.clientX, clientY: event.clientY, objectId, proofKey,
+      proofEditIndex, place: !finished.artifact,
       additive: event.shiftKey || event.pointerType === "touch" && !composer.hidden && figureSelection.size > 0 };
   }
   setTimeout(() => { if (drag === finished) drag = null; });
@@ -1138,6 +1252,7 @@ viewport.addEventListener("click", (event) => {
   event.preventDefault();
   // Focus on the trusted click, after the pointer/touch sequence. This also opens the soft keyboard.
   if (tap.objectId) selectFigure(tap.objectId, tap);
+  else if (tap.proofEditIndex !== undefined) openProofEdit(Number(tap.proofEditIndex), tap);
   else if (tap.proofKey) toggleProofStep(tap.proofKey);
   else {
     toggleProofStep(null);
@@ -1210,8 +1325,17 @@ function closeInspector() {
 }
 $("close-inspector").addEventListener("click", closeInspector);
 
-const panels = { dialogue: "dialogue-panel", text: "text-form", definition: "definition-form", mcp: "mcp-form" };
-const editorFields = { dialogue: "message", text: "note", definition: "definition-term", mcp: "mcp-name" };
+const panels = { dialogue: "dialogue-panel", proof: "proof-form", text: "text-form", definition: "definition-form", mcp: "mcp-form" };
+const editorFields = { dialogue: "message", proof: "proof-input", text: "note", definition: "definition-term", mcp: "mcp-name" };
+
+function openProofEdit(index, options) {
+  const certificate = proofOverride?.proofGraph || scene?.proof;
+  if (!certificate?.inputs?.[index]) return;
+  proofEdit = { certificate, index, namespace: workspaceId || graph.layout_id };
+  $("proof-input").value = certificate.inputs[index];
+  openComposer("proof", options);
+  $("proof-input").select();
+}
 
 function canvasPoint(clientX, clientY) {
   const matrix = sceneSvg.getScreenCTM();
@@ -1231,6 +1355,10 @@ function paintSelection() {
 
 function selectFigure(id, { clientX, clientY, additive = false } = {}) {
   if (board === "knowledge" || !scene?.drawing.objects.some((node) => node.id === id)) return;
+  if (pendingChoice) {
+    pickCandidate(id);
+    return;
+  }
   if (!additive) figureSelection.clear();
   if (additive && figureSelection.has(id)) figureSelection.delete(id);
   else figureSelection.add(id);
@@ -1265,6 +1393,7 @@ function positionComposer() {
 
 function closeComposer(restoreFocus = true) {
   if (composer.hidden) return;
+  proofEdit = null;
   if (composer.dataset.voice === "true") {
     window.digitCanvasVoice?.cancel();
     window.digitLiveVoice?.stop();
@@ -1276,6 +1405,8 @@ function closeComposer(restoreFocus = true) {
 }
 
 function openComposer(tab = "dialogue", { clientX, clientY, place = false, voice = false } = {}) {
+  clearChoice();
+  if (tab !== "proof") proofEdit = null;
   const rect = viewport.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   const x = clientX ?? rect.left + rect.width / 2, y = clientY ?? rect.top + rect.height * .44;
@@ -1293,14 +1424,14 @@ function openComposer(tab = "dialogue", { clientX, clientY, place = false, voice
   const selectionTitle = selection.length === 1 ? scene?.drawing.objects.find(({ id }) => id === selection[0])?.label
     : selection.length ? `Выделено фигур: ${selection.length}` : null;
   $("composer-caption").textContent = { dialogue: selectionTitle || (entryAnchor.place ? "Запрос в этой точке" : "Запрос на полотне"),
-    text: "Добавить текст", definition: "Добавить понятие", mcp: "Подключить MCP" }[tab];
+    proof: "Изменить посылку", text: "Добавить текст", definition: "Добавить понятие", mcp: "Подключить MCP" }[tab];
   toolMenu.open = false;
   composer.hidden = false;
   positionComposer();
   if (!voice) $(editorFields[tab]).focus({ preventScroll: true });
 }
 const showTab = (tab) => openComposer(tab);
-for (const tab of Object.keys(panels)) $(tab + "-tab").addEventListener("click", () => openComposer(tab));
+for (const tab of Object.keys(panels)) $(tab + "-tab")?.addEventListener("click", () => openComposer(tab));
 $("close-composer").addEventListener("click", () => closeComposer());
 $("voice-tab").addEventListener("click", () => openComposer("dialogue", { voice: true }));
 window.visualViewport?.addEventListener("resize", positionComposer);
@@ -1319,9 +1450,17 @@ document.addEventListener("keydown", (event) => {
     if (!composer.hidden) closeComposer();
     else if (inspector.open) closeInspector();
     else if (toolMenu.open) toolMenu.open = false;
+    else if (pendingChoice) clearChoice();
     else toggleProofStep(null);
   }
   if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || editing) return;
+  const edit = event.target.closest("[data-proof-edit]");
+  if ((event.key === "Enter" || event.key === " ") && edit) {
+    event.preventDefault();
+    const box = edit.getBoundingClientRect();
+    openProofEdit(Number(edit.dataset.proofEdit), { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
+    return;
+  }
   const proofTarget = event.target.closest("[data-proof-step]");
   if ((event.key === "Enter" || event.key === " ") && proofTarget) {
     event.preventDefault();
@@ -1358,43 +1497,176 @@ reportAction($("dialogue-form"), async (fields, status) => {
   if ($("message").value === fields.text) $("message").value = "";
   feedback(status, "");
   if (entryAnchor === anchor && composer.dataset.voice !== "true") {
-    if (turn.status === "clarify" && turn.view) $("message").focus({ preventScroll: true });
+    if (turn.status === "clarify" && turn.view && !turn.clarification) $("message").focus({ preventScroll: true });
     else closeComposer();
   }
 });
 
-async function submitWorkspace(text, voice = false, point = null, selection = []) {
+function putProof(draft, certificate, turnId) {
+  draft.proof = certificate;
+  draft.proofRun = String(turnId);
+  draft.lastView = "proof";
+  draft.proofInput = null;
+  placeArtifacts(draft);
+}
+
+reportAction($("proof-form"), async (fields) => {
+  const pending = proofEdit;
+  if (!pending) throw new Error("Сначала выбери посылку.");
+  const text = fields.text.trim();
+  if (!text) throw new Error("Посылка не может быть пустой.");
+  const inputs = pending.certificate.inputs.map((item, index) => index === pending.index ? text : item);
+  const result = await api("proof-check", { assertion: pending.certificate.assertion, inputs });
+  if (!result.proofGraph) throw new Error(result.reply);
+  if (pending !== proofEdit || pending.namespace !== (workspaceId || graph.layout_id)) return;
+  const { sceneTransaction, sceneTurn } = await sceneModule;
+  const next = await sceneTransaction(pending.namespace, (draft) => {
+    const turn = sceneTurn(draft, { ...result, view: "proof", trace: [{ kind: "context", title: `Посылка ${pending.index + 1} изменена`,
+      detail: pending.certificate.inputs[pending.index] + " → " + text }] }, `Пересчёт: ${text}`);
+    putProof(draft, result.proofGraph, turn.id);
+    return turn;
+  });
+  if (pending.namespace !== (workspaceId || graph.layout_id)) return;
+  scene = next.scene;
+  updateRunSwitch();
+  closeComposer();
+  showRun(next.result);
+});
+
+async function submitWorkspace(text, voice = false, point = null, selection = [], choices = []) {
   await initialized;
   if (!scene) throw new Error("Холст не открыт.");
   const { runSceneCommand, sceneTransaction } = await sceneModule;
-  const localRun = browserMode ? null : await runSceneCommand(graph.layout_id, text, { board, point, selection, current: scene });
-  const turn = localRun?.result || await api("dialogue", { text, voice, board, point, selection });
+  const namespace = workspaceId || graph.layout_id;
+  const localRun = browserMode ? null : await runSceneCommand(namespace, text, { board, point, selection, choices, current: scene });
+  const turn = localRun?.result || { text,
+    ...await api(!browserMode && workspaceId ? "document-dialogue" : "dialogue", { text, voice, board, point, selection, choices, namespace }) };
+  if (namespace !== (workspaceId || graph.layout_id)) return turn;
   if (turn.sceneRun) {
-    scene = localRun?.scene || (await sceneTransaction(graph.layout_id)).scene;
+    scene = localRun?.scene || (await sceneTransaction(namespace)).scene;
     updateRunSwitch();
-    showRun(turn);
+    showRun(turn, { point, selection });
     return turn;
   }
   if (["confirm-voice", "voice-fragment"].includes(turn.status)) return turn;
-  const next = await sceneTransaction(graph.layout_id, (draft) => {
-    draft.lastRunId = String(turn.id);
-    if (turn.proofGraph) {
-      draft.proof = turn.proofGraph;
-      draft.proofRun = String(turn.id);
-      draft.lastView = "proof";
-      placeArtifacts(draft);
+  const next = await sceneTransaction(namespace, (draft) => {
+    if (namespace !== graph.layout_id) {
+      const { id, ...result } = turn;
+      draft.history = [...draft.history.slice(-49), { ...result, id: `s${draft.next++}` }];
+      draft.lastRunId = draft.history.at(-1).id;
+      if (turn.proofGraph) putProof(draft, turn.proofGraph, draft.lastRunId);
+      return draft.history.at(-1);
     }
-    return true;
+    draft.lastRunId = String(turn.id);
+    if (turn.proofGraph) putProof(draft, turn.proofGraph, turn.id);
+    return turn;
   });
   scene = next.scene;
   await load();
-  showRun(turn);
-  return turn;
+  showRun(next.result);
+  return next.result;
 }
+
+async function switchWorkspace(namespace) {
+  const { sceneTransaction } = await sceneModule;
+  const next = await sceneTransaction(namespace || graph.layout_id);
+  workspaceId = namespace;
+  scene = next.scene;
+  try {
+    if (namespace) localStorage.setItem(workspaceKey(), namespace.slice(graph.layout_id.length + 5));
+    else localStorage.removeItem(workspaceKey());
+  } catch { /* The original file can still be reopened. */ }
+  closeComposer(false);
+  closeInspector();
+  clearChoice();
+  proofEdit = null;
+  proofOverride = null;
+  proofStep = null;
+  figureSelection.clear();
+  activeRun = null;
+  $("run-graph").hidden = true;
+  $("run-graph").replaceChildren();
+  await load();
+  showBoard(scene.lastView || "drawing");
+  showRun(workspaceTurns().find((turn) => String(turn.id) === scene.lastRunId));
+}
+
+$("save-document").addEventListener("click", async () => {
+  toolMenu.open = false;
+  try {
+    await initialized;
+    const { writeDocument, documentLimit } = await documentModule();
+    const title = scene.documentTitle || "Полотно Digit";
+    const doc = writeDocument(proofOverride?.proofGraph ? { ...scene, proof: proofOverride.proofGraph } : scene, title, documentNotes());
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
+    if (blob.size > documentLimit) throw new Error("Полотно занимает больше 2 МБ.");
+    const url = URL.createObjectURL(blob);
+    const link = element("a");
+    link.href = url;
+    link.download = (title.replace(/[\/\\:*?"<>|\p{Cc}]/gu, "-").slice(0, 100) || "canvas") + ".digit";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    feedback($("graph-feedback"), "Файл содержит полотно и заметки, без истории и ключей.");
+  } catch (error) { feedback($("graph-feedback"), error.message, true); }
+});
+
+$("open-document").addEventListener("click", () => { toolMenu.open = false; $("document-file").click(); });
+$("home-document").addEventListener("click", async () => {
+  toolMenu.open = false;
+  try { await switchWorkspace(null); } catch (error) { feedback($("graph-feedback"), error.message, true); }
+});
+$("document-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const control = $("open-document");
+  control.disabled = true;
+  try {
+    await initialized;
+    const { documentLimit, readDocument } = await documentModule();
+    if (file.size > documentLimit) throw new Error("Файл .digit больше 2 МБ.");
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { throw new Error("Файл .digit не содержит корректный JSON."); }
+    const doc = readDocument(data);
+    const namespace = graph.layout_id + ":doc:" + crypto.randomUUID();
+    const result = doc.proof ? await api("proof-check", doc.proof) : null;
+    const { sceneTransaction, sceneTurn } = await sceneModule;
+    await sceneTransaction(namespace, (draft) => {
+      Object.assign(draft, { drawing: doc.drawing, sequence: doc.sequence, c4: doc.c4, documentTitle: doc.title,
+        documentNotes: doc.notes, proofInput: doc.proof, next: Math.max(0, ...doc.drawing.objects.map(({ id }) => Number(id.slice(1)))) + 1 });
+      if (result?.proofGraph) {
+        const turn = sceneTurn(draft, { ...result, view: "proof" }, "Доказательство открыто из файла");
+        putProof(draft, result.proofGraph, turn.id);
+      }
+      return true;
+    });
+    await switchWorkspace(namespace);
+    feedback($("graph-feedback"), result && !result.proofGraph ? "Копия открыта. " + result.reply
+      : "Копия открыта. Основное полотно не изменено.");
+  } catch (error) { feedback($("graph-feedback"), error.message, true); }
+  finally { control.disabled = false; }
+});
 
 window.digitLiveVoice?.connect((text) => submitWorkspace(text, true, null, board !== "knowledge" ? [...figureSelection] : []));
 
 reportAction($("text-form"), async (fields, status) => {
+  if (workspaceId) {
+    const body = fields.text.trim();
+    if (!body) throw new Error("Заметка не может быть пустой.");
+    const namespace = workspaceId;
+    const { sceneTransaction } = await sceneModule;
+    const next = await sceneTransaction(namespace, (draft) => {
+      if (draft.documentNotes.length >= 200) throw new Error("В документе уже 200 заметок.");
+      draft.documentNotes.push({ body, source: fields.source.trim() || "Заметка с полотна" });
+      return draft.documentNotes.length;
+    });
+    if (namespace !== workspaceId) return;
+    scene = next.scene;
+    closeComposer(false);
+    await load("note:doc-" + next.result, true);
+    feedback($("graph-feedback"), "Заметка сохранена только в открытом документе.");
+    return;
+  }
   const note = await api("remember", { text: fields.text, source: fields.source.trim() || "Заметка с полотна" });
   if (note.status === "dialogue") {
     feedback(status, "");

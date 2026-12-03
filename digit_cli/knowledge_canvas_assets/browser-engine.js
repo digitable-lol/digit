@@ -154,6 +154,28 @@
   const operators = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b };
   const absolute = (card) => new URL(card.url).pathname;
 
+  const negate = (term) => term.startsWith("не ") ? term.slice(3) : "не " + term;
+  const base = (term) => term.replace(/^не /u, "");
+  function countermodel(subject, predicate, facts, rules) {
+    const names = [...new Set([subject, ...facts.map(([name]) => name)])].sort();
+    const predicates = [...new Set([predicate, ...facts.map(([, term]) => term), ...rules.flatMap(([a, b]) => [a, b])].map(base))].sort();
+    if (predicates.length > 10 || names.length > 12) return null;
+    const bits = new Map(predicates.map((term, i) => [term, 1 << i]));
+    const holds = (term, values) => Boolean(values & bits.get(base(term))) !== term.startsWith("не ");
+    const model = [];
+    for (const name of names) {
+      const required = facts.filter(([who]) => who === name).map(([, term]) => term);
+      if (name === subject) required.push(negate(predicate));
+      let values = 0;
+      const limit = 1 << bits.size;
+      while (values < limit && !(required.every((term) => holds(term, values))
+        && rules.every(([a, b]) => !holds(a, values) || holds(b, values)))) values++;
+      if (values === limit) return null;
+      model.push({ name, true: predicates.filter((term) => holds(term, values)), false: predicates.filter((term) => !holds(term, values)) });
+    }
+    return model;
+  }
+
   async function infer(assertion, premises = null, implicit = false) {
     assertion = assertion.trim().replace(/[.!?]+$/u, "");
     const parse = (form) => form.replace(/^\[\d+\]\s+/u, "");
@@ -163,25 +185,35 @@
     const status = (reply, options = [], proofGraph = null) => ({ status: "inference", reply, options, proofGraph, understood: ["Проверка по графу · Flang"] });
     const goal = sentences.length === 1 && sentences[0].status === "read" && sentences[0].forms.length === 1 && parse(sentences[0].forms[0]).match(atom);
     if (!goal) return implicit ? null : status("Flang пока не смог разобрать это как утверждение об одном объекте.");
-    const accepted = new Map(), rules = [], unread = [];
-    const inputs = premises ? [{ body: premises, source: "Текущая реплика", flang: await read(premises) }] : await notes();
-    for (const note of inputs) {
-      if (note.body.includes("?")) continue;
-      for (const sentence of note.flang?.sentences || []) {
+    const accepted = new Map(), rules = [], unread = [], facts = [];
+    const fromInput = premises !== null;
+    const inputs = fromInput ? Array.isArray(premises)
+      ? await Promise.all(premises.map(async (text) => {
+        const { sentences } = await read(text);
+        return { body: text, sentence: sentences.length === 1 && !text.includes("?") ? sentences[0] : { status: "unread", text } };
+      }))
+      : premises.includes("?") ? [{ body: premises, sentence: { status: "unread", text: premises } }]
+      : (await read(premises)).sentences.map((sentence) => ({ body: sentence.text, sentence }))
+      : await notes();
+    for (const [index, note] of inputs.entries()) {
+      if (!fromInput && note.body.includes("?")) continue;
+      for (const sentence of fromInput ? [note.sentence] : note.flang?.sentences || []) {
         if (sentence.status !== "read" || sentence.forms.length !== 1) {
-          if (premises) unread.push(sentence.text);
+          if (fromInput) unread.push(note.body);
           continue;
         }
         const form = parse(sentence.forms[0]);
         const source = note.id ? { label: `Источник: ${note.source}`, node: `note:${note.id}` } : null;
-        const premise = { form, source, text: sentence.text || form };
+        const premise = { form, source, text: fromInput ? note.body : sentence.text || form, ...(fromInput ? { inputIndex: index } : {}) };
         const one = form.match(atom), arrow = form.match(rule);
+        if (one) facts.push([one[3], (one[1] || "") + one[2]]);
         if (one?.[3] === goal[3]) accepted.set((one[1] || "") + one[2], { initial: premise, arrows: [] });
         if (arrow) rules.push([(arrow[2] || "") + arrow[3], (arrow[4] || "") + arrow[5], premise]);
-        if (premises && !one && !arrow) unread.push(sentence.text);
+        if (fromInput && !one && !arrow) unread.push(note.body);
       }
     }
     if (implicit && !accepted.size && !rules.length) return null;
+    const hasSubject = Boolean(accepted.size);
     for (let count = 0; count <= rules.length; count += 1) {
       let grew = false;
       for (const [from, to, assumption] of rules) {
@@ -193,7 +225,6 @@
       }
       if (!grew) break;
     }
-    const negate = (term) => term.startsWith("не ") ? term.slice(3) : "не " + term;
     const predicate = (goal[1] || "") + goal[2];
     let support = accepted.get(predicate), opposite = accepted.get(negate(predicate));
     const winning = support || opposite;
@@ -208,9 +239,16 @@
     const sources = [...new Map([support, opposite].filter(Boolean).flatMap(({ initial, arrows }) => [initial, ...arrows])
       .map(({ source }) => source).filter(Boolean).map((item) => [item.node, item])).values()];
     const complete = support && opposite ? "conflict" : support ? "proven" : opposite ? "opposite" : "unproven";
+    const localContext = fromInput ? { inputs: inputs.map(({ body }) => body) } : {};
+    if (fromInput && complete === "unproven") Object.assign(localContext, {
+      diagnostic: unread.length ? "Не все посылки разобраны — неизвестные места отмечены."
+        : hasSubject ? "Из посылок об объекте нет цепочки правил к требуемому предикату."
+        : "Не нашёл исходного утверждения об объекте.",
+      counterexample: unread.length ? null : countermodel(goal[3], predicate, facts, rules),
+    });
     return status(support && opposite ? "Посылки противоречат друг другу." : support ? `Да, из ${premises ? "посылок" : "записей"} следует: «${assertion}».`
       : opposite ? "Посылки подтверждают обратное." : "Из разобранных посылок это не следует.", sources, {
-      verdict: complete, assertion, subject: goal[3], support: support || null, opposite: opposite || null, unread,
+      verdict: complete, assertion, subject: goal[3], support: support || null, opposite: opposite || null, unread, ...localContext,
     });
   }
 
@@ -406,13 +444,27 @@
         const text = body.text.trim();
         if (!text || text.length > 1200) throw new Error("Пустое или слишком длинное сообщение.");
         const { runSceneCommand } = await sceneEngine();
-        const sceneRun = await runSceneCommand(layoutId, text, { board: body.board, point: body.point, selection: body.selection,
+        const doc = typeof body.namespace === "string" && body.namespace.startsWith(layoutId + ":doc:")
+          && /^[a-f0-9-]{36}$/u.test(body.namespace.slice(layoutId.length + 5)) ? body.namespace : layoutId;
+        const sceneRun = await runSceneCommand(doc, text, { board: body.board, point: body.point, selection: body.selection, choices: body.choices,
           inspect: async (value) => (await languageEvidence(value, d)).grounding });
         if (sceneRun) return sceneRun.result;
+        if (doc !== layoutId && /^запомни(?:[ :：]|$)/u.test(key(text))) {
+          return { text, status: "clarify", reply: "Чтобы сохранить только в этой копии, выбери «Добавить текст» в меню полотна." };
+        }
         const result = { text, ...await answer(text, d, body.voice === true) };
         if (result.status === "confirm-voice" || result.status === "voice-fragment") return result;
+        if (doc !== layoutId) return result;
         result.id = await store("dialogue", (items) => items.add(result), "readwrite");
         return result;
+      }
+      case "/proof-check": {
+        const { assertion, inputs } = body;
+        if (typeof assertion !== "string" || !assertion.trim() || assertion.length > 1200 || !Array.isArray(inputs)
+          || !inputs.length || inputs.length > 32 || inputs.some((item) => typeof item !== "string" || !item.trim() || item.trim().length > 1200)) {
+          throw new Error("Нужны утверждение и от 1 до 32 непустых посылок, до 1200 знаков каждая.");
+        }
+        return infer(assertion, inputs.map((item) => item.trim()));
       }
       case "/define": return define(body.term.trim(), body.definition.trim(), body.source || "Личная заметка");
       case "/remember": {

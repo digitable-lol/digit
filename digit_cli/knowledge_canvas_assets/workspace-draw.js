@@ -256,6 +256,15 @@ function proof(parent, certificate, viewportWidth) {
     proofTarget(node, key, title, left + 7, top, panelWidth - 14, y - top - 17);
     parent.append(node);
   }
+  function editMark(parent, premise, top) {
+    if (!Number.isInteger(premise.inputIndex) || !certificate.inputs?.[premise.inputIndex]) return;
+    const x = left + panelWidth - 24;
+    const group = svg("g", { "data-proof-edit": premise.inputIndex, role: "button", tabindex: 0,
+      "aria-label": `Править посылку: ${premise.text}` });
+    group.append(svg("circle", { cx: x, cy: top + 8, r: 10, fill: "#101c27", stroke: colors.line }));
+    label(group, "✎", x, top + 12, { size: 12, color: colors.accent });
+    parent.append(group);
+  }
 
   if (!chains.length) row(parent, "Нет проверенной цепочки: включения и композиция не построены.", { color: colors.muted });
   for (const [branch, path] of chains.entries()) {
@@ -270,14 +279,18 @@ function proof(parent, certificate, viewportWidth) {
     const top = y;
     band("logic", "Кванторы и предикаты", colors.blue, 8, column, (group) => {
       const premise = accessibleGroup(path.initial.text, { "data-proof-node": `${branch}:0` });
+      const startY = y;
       linkedRows(group, premise, premiseKey, `Посылка: ${start.predicate}(a)`, (node) => row(node, `${start.predicate}(a) — посылка`));
+      editMark(group, path.initial, startY - 13);
       path.arrows.forEach((rule, index) => {
         const formula = `∀x ∈ U (${name(rule.from).predicate}(x) ⇒ ${name(rule.to).predicate}(x))`;
         const node = accessibleGroup(`Правило ${index + 1}: ${rule.text}`, { "data-proof-rule": formula });
+        const ruleY = y;
         linkedRows(group, node, ruleKey(index), `Правило ${index + 1}: ${formula}`, (active) => {
           row(active, `R${index + 1}: ${formula}`);
           row(active, `При x := a: ${name(rule.from).predicate}(a) ⇒ ${name(rule.to).predicate}(a)`, { color: colors.muted, size: 12 });
         });
+        editMark(group, rule, ruleY - 13);
       });
       const result = accessibleGroup(`${end.predicate}(a)`, { "data-proof-node": `${branch}:conclusion` });
       linkedRows(group, result, resultKey, `Вывод: ${end.predicate}(a)`, (node) => {

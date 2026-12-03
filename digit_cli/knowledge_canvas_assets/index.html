@@ -50,6 +50,12 @@
           <p id="live-captions" class="muted" aria-label="Живые субтитры"></p>
         </section>
       </section>
+      <form id="proof-form" hidden>
+        <label for="proof-input">Посылка</label>
+        <textarea id="proof-input" name="text" rows="3" maxlength="1200" required></textarea>
+        <button class="primary" type="submit">Пересчитать вывод</button>
+        <p class="feedback" aria-live="polite"></p>
+      </form>
       <form id="text-form" hidden>
         <label for="source">Источник</label>
         <input id="source" name="source" maxlength="160" placeholder="Например, личная заметка">
@@ -90,6 +96,10 @@
               <button id="dialogue-tab" type="button">Новый запрос <kbd>/</kbd></button>
               <button id="undo-drawing" type="button" disabled>Отменить действие <kbd>⌘Z</kbd></button>
               <button id="knowledge-toggle" type="button" aria-pressed="false">Граф знаний</button>
+              <button id="open-document" type="button">Открыть файл .digit</button>
+              <button id="save-document" type="button">Скачать полотно .digit</button>
+              <button id="home-document" type="button" hidden>Вернуться к основному полотну</button>
+              <input id="document-file" type="file" accept=".digit,application/json" hidden>
               <button id="voice-tab" type="button" hidden>Голос</button>
               <button id="text-tab" type="button">Добавить текст</button>
               <button id="definition-tab" type="button">Добавить понятие</button>

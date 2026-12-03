@@ -1,6 +1,8 @@
 """Opt-in release test for the static browser build and its privacy boundary."""
 
+import json
 import os
+import re
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -166,6 +168,17 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(say("Нарисуй слева от круга квадрат")).to_contain_text("Круг 1, Круг 2")
             assert svg.locator('[data-shape="square"]').count() == 1
             second = svg.get_by_role("img", name="Круг 2", exact=True)
+            p.expect(svg.locator('[data-choice="candidate"]')).to_have_count(2)
+            p.expect(page.get_by_role("button", name="Применить выбор")).to_be_disabled()
+            second.locator("circle").click()
+            p.expect(second).to_have_attribute("data-choice", "picked")
+            p.expect(svg.locator('[data-shape="square"]')).to_have_count(1)
+            page.get_by_role("button", name="Применить выбор").click()
+            selected_square = svg.get_by_role("img", name="Квадрат 2", exact=True)
+            p.expect(selected_square).to_have_count(1)
+            assert int(selected_square.get_attribute("data-x")) < int(second.get_attribute("data-x"))
+            page.locator("#viewport").press("Meta+z")
+            p.expect(selected_square).to_have_count(0)
             old_end = edge.locator("line").get_attribute("x1")
             first.locator("circle").click()
             p.expect(page.locator("#composer-caption")).to_have_text("Круг 1")
@@ -264,6 +277,20 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             assert category_box["y"] + category_box["height"] < reply_box["y"]
             open_analysis(syllogism)
             p.expect(syllogism.get_by_text("Правило: Все люди смертны", exact=False)).to_be_visible()
+            open_analysis(syllogism)
+            svg.locator('[data-proof-edit="0"]').click()
+            p.expect(page.get_by_label("Посылка", exact=True)).to_have_value(re.compile(r"^Все люди смертны[.]?$"))
+            page.get_by_label("Посылка", exact=True).fill("Сократ — человек.")
+            page.get_by_role("button", name="Пересчитать вывод").click()
+            p.expect(page.locator("#run-graph")).to_contain_text("нет цепочки правил")
+            page.get_by_text("Контрпример: посылки верны, вывод ложен", exact=True).click()
+            p.expect(page.locator(".proof-model")).to_contain_text("не смертный")
+            p.expect(svg.locator("[data-proof-rule]")).to_have_count(0)
+            page.locator(".proof-inputs summary").click()
+            page.locator(".proof-inputs li").first.get_by_role("button").click()
+            page.get_by_label("Посылка", exact=True).fill("Все люди смертны.")
+            page.get_by_role("button", name="Пересчитать вывод").click()
+            p.expect(svg.locator("[data-proof-rule]")).to_have_count(1)
             p.expect(say("Все люди не смертны. Сократ — человек. Следовательно, Сократ не смертен.")).to_contain_text("Да, из посылок следует")
             p.expect(svg.locator('[data-proof-view="logic"]')).to_contain_text("¬P₂(a)")
             p.expect(svg.locator('[data-proof-view="sets"]')).to_contain_text("A₁ ⊆ (U ∖ A₂)")
@@ -355,6 +382,38 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             assert all(request.startswith(url) and "PRIVATE-SMOKE-77Z" not in request for request in requests)
             assert not any(request.removeprefix(url).startswith(("voice/", "live-capture.js")) for request in requests)
             assert not errors
+
+            page.set_viewport_size({"width": 980, "height": 650})
+            page.locator("#tool-menu > summary").click()
+            with page.expect_download() as downloading:
+                page.get_by_role("button", name="Скачать полотно .digit").click()
+            saved_path = downloading.value.path()
+            doc = json.loads(saved_path.read_text(encoding="utf-8"))
+            assert doc["format"] == "digitable.canvas" and doc["version"] == 1
+            assert doc["proof"]["inputs"] and doc["drawing"]["edges"]
+            assert doc["sequence"]["people"] == ["Клиент", "API", "База"] and doc["c4"]["title"]
+            assert any("PRIVATE-SMOKE-77Z" in note["body"] for note in doc["notes"])
+            assert not {"mcp", "history", "token"} & doc.keys()
+            file_picker = page.locator("#document-file")
+            invalid = {**doc, "drawing": {**doc["drawing"], "edges": [{"from": "o900", "to": "o901"}]}}
+            file_picker.set_input_files({"name": "invalid.digit", "mimeType": "application/json", "buffer": json.dumps(invalid).encode()})
+            p.expect(page.locator("#graph-feedback")).to_contain_text("связь фигуры")
+            doc["title"] = "Импортированная копия"
+            file_picker.set_input_files({"name": "portable.digit", "mimeType": "application/json", "buffer": json.dumps(doc).encode()})
+            p.expect(page.locator("#canvas-title")).to_have_text("Импортированная копия")
+            p.expect(svg.locator("[data-proof-rule]")).to_have_count(1)
+            p.expect(edge).to_have_count(1)
+            p.expect(say("Нарисуй квадрат")).to_contain_text("Квадрат 2")
+            p.expect(svg.locator('[data-shape="square"]')).to_have_count(2)
+            page.reload()
+            p.expect(page.locator("#canvas-title")).to_have_text("Импортированная копия")
+            p.expect(svg.locator('[data-shape="square"]')).to_have_count(2)
+            page.locator("#tool-menu > summary").click()
+            page.get_by_role("button", name="Вернуться к основному полотну").click()
+            p.expect(page.locator("#canvas-title")).to_have_text("Полотно Digit")
+            p.expect(svg.locator('[data-shape="square"]')).to_have_count(1)
+            p.expect(edge).to_have_count(1)
+            assert not writes and not errors
         finally:
             browser.close()
             server.shutdown()

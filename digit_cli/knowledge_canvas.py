@@ -249,10 +249,12 @@ class Canvas:
     def answer(self, text: str) -> dict:
         return self._route(text)
 
-    def _route(self, text: str) -> dict:
+    def _route(self, text: str, *, detached: bool = False) -> dict:
         body = re.sub(r"^(?:разбери(?: текст)?|силлогизм|проверь(?: вывод)?|докажи)\s*[:：]\s*", "",
                       text.strip(), flags=re.IGNORECASE)
         saving = re.match(r"^запомни\s*(?:[：:]|текст\b)", body, re.IGNORECASE)
+        if detached and saving:
+            return {"status": "clarify", "reply": "Чтобы сохранить только в этой копии, выбери «Добавить текст» в меню полотна."}
         if not saving and (syllogism := re.fullmatch(r"([\s\S]+?[.;!])\s*(?:следовательно|значит|вывод)\s*[,：:]?\s*(.+)", body, re.IGNORECASE)):
             return self.infer(syllogism[2], premises=syllogism[1])
         if not saving and (candidate := re.fullmatch(r"([\s\S]+[.;!])\s*([^.;!?]+\?)", body)):
@@ -364,6 +366,8 @@ class Canvas:
         if re.fullmatch(r"[А-ЯЁа-яё-]+\s+[—–-]\s+(?:не\s+)?[А-ЯЁа-яё-]+\?", text.strip()):
             return self.infer(text)
 
+        if detached:
+            return {"status": "clarify", "reply": "В копии документа можно рисовать, проверять выводы и искать определения. Связанные навыки основного полотна не запускаются."}
         plan = self.graph.say(text, "canvas")
         if plan["status"] == "preview":
             return {"status": "preview", "reply": "Навык найден. Посмотри предпросмотр на полотне.",
@@ -561,15 +565,17 @@ class Canvas:
             summary = "Вот что говорят определения. Для более точного сравнения можно добавить в граф свойства обоих понятий."
         return {**result, "reply": " ".join([summary, *quotes])}
 
-    def infer(self, assertion: str, *, premises: str | None = None, implicit: bool = False) -> dict | None:
+    def infer(self, assertion: str, *, premises: str | list[str] | None = None, implicit: bool = False) -> dict | None:
         result = {"status": "inference", "understood": ["Проверка по графу · Flang"]}
         if self.flang_module is None:
             return None if implicit else {**result, "reply": "Для проверки по графу нужен локальный модуль Flang."}
         assertion = assertion.strip().rstrip("?!. ")
         definitions, notes = self.graph.flang_context()
         # A question in a note isn't an assertion. Flang's reader strips punctuation.
-        if premises is not None:
-            candidates = [] if "?" in premises else [(premises, Source("", "Текущая реплика", ""))]
+        if isinstance(premises, list):
+            candidates = [(text, Source("", "Посылка", text, i)) for i, text in enumerate(premises)]
+        elif premises is not None:
+            candidates = [(premises, Source("", "Текущая реплика", ""))]
         else:
             candidates = [(item["body"], Source(f"note:{item['id']}", item["source"], ""))
                           for item in notes if "?" not in item["body"]]
@@ -586,7 +592,18 @@ class Canvas:
         except (OSError, ValueError, subprocess.SubprocessError):
             return None if implicit else {**result, "reply": "Не удалось запустить локальный разбор Flang."}
         certificate = {"assertion": assertion}
-        verdict, sources, reason = check(goal, list(zip(readings, (src for _, src in candidates), strict=True)),
+        checked = list(zip(readings, (src for _, src in candidates), strict=True))
+        if isinstance(premises, list):
+            certificate["inputs"] = premises
+            checked = [(reading if len(reading["sentences"]) == 1 and "?" not in source.quote else
+                        {"sentences": [{"status": "unread", "text": source.quote}]}, source)
+                       for reading, source in checked]
+        elif premises is not None:
+            sentences = readings[0]["sentences"] if "?" not in premises else [{"status": "unread", "text": premises}]
+            certificate["inputs"] = [sentence["text"] for sentence in sentences]
+            checked = [({"sentences": [sentence]}, Source("", "Посылка", sentence["text"], i))
+                       for i, sentence in enumerate(sentences)]
+        verdict, sources, reason = check(goal, checked,
                                          certificate=certificate, require_premise=implicit)
         if verdict == "unread":
             return None if implicit else {**result, "reply": f"Flang не смог проверить это утверждение. {reason}".strip()}
@@ -614,6 +631,16 @@ class Canvas:
         if action == "dialogue":
             text = _text(body, "text", size=1200)
             return self.graph.record_dialogue(text, self.answer(text))
+        if action == "document-dialogue":
+            return self._route(_text(body, "text", size=1200), detached=True)
+        if action == "proof-check":
+            goal = _text(body, "assertion", size=1200)
+            inputs = body.get("inputs")
+            if not isinstance(inputs, list) or not 1 <= len(inputs) <= 32 or any(
+                not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200 for text in inputs
+            ):
+                raise ValueError("Нужно от 1 до 32 непустых посылок, до 1200 знаков каждая.")
+            return self.infer(goal, premises=[text.strip() for text in inputs])
         if action == "define":
             term = _text(body, "term", size=120)
             definition = _text(body, "definition", size=4000)
@@ -683,6 +710,7 @@ def make_server(canvas: Canvas, port: int = 0) -> ThreadingHTTPServer:
         "/canvas.js": ("canvas.js", "text/javascript"),
         "/workspace-scene.js": ("workspace-scene.js", "text/javascript"),
         "/workspace-draw.js": ("workspace-draw.js", "text/javascript"),
+        "/workspace-file.js": ("workspace-file.js", "text/javascript"),
         "/course-provenance.flang": ("course-provenance.flang", "text/plain"),
         "/digitable-logo.png": ("digitable-logo.png", "image/png"),
     }

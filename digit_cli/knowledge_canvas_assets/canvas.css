@@ -129,6 +129,10 @@ form label { margin-top: 5px; font-size: 13px; }
 #scene-graphic [data-object-id]:focus-visible { outline: none; }
 #scene-graphic [data-object-id]:focus-visible [data-selection-outline] { visibility: visible; }
 #scene-graphic [data-proof-step] { cursor: pointer; }
+#scene-graphic [data-proof-edit] { cursor: pointer; }
+#scene-graphic [data-proof-edit]:is(:focus-visible, :hover) circle { stroke: var(--accent); }
+#scene-graphic [data-choice="candidate"] [data-selection-outline] { visibility: visible; stroke: var(--accent); }
+#scene-graphic [data-choice="picked"] [data-selection-outline] { visibility: visible; stroke: var(--accent); stroke-width: 3; stroke-dasharray: none; }
 #scene-graphic [data-proof-step] [data-proof-highlight] { fill: transparent; stroke: transparent; }
 #scene-graphic [data-proof-step]:hover [data-proof-highlight], #scene-graphic [data-proof-step]:focus-visible [data-proof-highlight] { stroke: var(--accent-border); }
 #scene-graphic [data-proof-step][aria-pressed=true] [data-proof-highlight] { fill: var(--accent); fill-opacity: .18; stroke: var(--accent); }
@@ -162,6 +166,10 @@ form label { margin-top: 5px; font-size: 13px; }
 .text-reading { flex-basis: 100%; }
 .text-reading summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 .text-reading ol { margin: 4px 0 4px 20px; }
+.proof-inputs, .choice-controls { flex-basis: 100%; }
+.proof-inputs summary { cursor: pointer; color: var(--accent); }
+.proof-inputs ol, .proof-model ul { margin: 4px 0 4px 20px; }
+.choice-controls:empty { display: none; }
 .flow-answer .reply-source, .flow-answer .turn-options { margin-top: 1px; }
 .flow-answer .turn-options { display: flex; flex-wrap: wrap; }
 .flow-answer .turn-options button { padding: 3px 7px; }

@@ -70,6 +70,7 @@ class Source:
     node: str
     name: str
     quote: str
+    premise_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,33 @@ def _predicate(literal: Literal) -> str:
     return ("не " if literal.negative else "") + literal.predicate
 
 
+def _countermodel(target: Literal, facts: list[Literal], rules: list[tuple[str, str]]) -> list[dict] | None:
+    """Find a finite model of all supported local premises and the negated goal."""
+    names = sorted({target.name, *(fact.name for fact in facts)})
+    predicates = sorted({target.predicate, *(fact.predicate for fact in facts),
+                         *(term.removeprefix("не ") for pair in rules for term in pair)})
+    if len(predicates) > 10 or len(names) > 12:
+        return None
+    bits = {term: 1 << i for i, term in enumerate(predicates)}
+
+    def holds(term: str, values: int) -> bool:
+        return bool(values & bits[term.removeprefix("не ")]) != term.startswith("не ")
+
+    model = []
+    for name in names:
+        required = [_predicate(fact) for fact in facts if fact.name == name]
+        if name == target.name:
+            required.append(_predicate(target.opposite()))
+        witness = next((values for values in range(1 << len(bits))
+                        if all(holds(term, values) for term in required)
+                        and all(not holds(left, values) or holds(right, values) for left, right in rules)), None)
+        if witness is None:
+            return None
+        model.append({"name": name, "true": [term for term in predicates if holds(term, witness)],
+                      "false": [term for term in predicates if not holds(term, witness)]})
+    return model
+
+
 def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: dict | None = None,
           require_premise: bool = False) -> tuple[str, list[Source], str]:
     """Forward-chain unary implications for the named subject, with provenance."""
@@ -113,19 +141,25 @@ def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: di
     rules = defaultdict(list)
     roots: dict[Literal, tuple[Source, str]] = {}
     unread = []
+    facts, implications = [], []
     for parsed, source in premises:
         for line in parsed["sentences"]:
             if line["status"] != "read" or len(line["forms"]) != 1:
                 unread.append(line["text"])
                 continue
             form = line["forms"][0]
-            cited = Source(source.node, source.name, source.quote or line["text"])
-            if (literal := _atom(form)) and literal.name == target.name:
-                roots.setdefault(literal, (cited, _form(form)))
+            cited = Source(source.node, source.name, source.quote or line["text"], source.premise_index)
+            if literal := _atom(form):
+                facts.append(literal)
+                if literal.name == target.name:
+                    roots.setdefault(literal, (cited, _form(form)))
             elif rule := _RULE.fullmatch(_form(form)):
                 key = Literal(rule[3], target.name, bool(rule[2]))
                 value = Literal(rule[5], target.name, bool(rule[4]))
                 rules[key].append((value, cited, _form(form)))
+                implications.append((_predicate(key), _predicate(value)))
+            else:
+                unread.append(line["text"])
 
     if require_premise and not (roots or rules):
         return "unread", [], "В реплике нет подходящих посылок."
@@ -148,6 +182,8 @@ def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: di
             previous, source, form = steps[item]
             sources.append(source)
             data = {"form": form, "text": source.quote}
+            if source.premise_index is not None:
+                data["inputIndex"] = source.premise_index
             if previous is None:
                 return list(reversed(sources)), contested, {"initial": data, "arrows": list(reversed(arrows))}
             arrows.append({**data, "from": _predicate(previous), "to": _predicate(item)})
@@ -170,4 +206,12 @@ def check(reading: dict, premises: list[tuple[dict, Source]], *, certificate: di
                 else:
                     certificate.update(verdict="opposite", opposite=witness)
             return verdict, sources, ""
+    if certificate is not None and "inputs" in certificate:
+        certificate["diagnostic"] = (
+            "Не все посылки разобраны — неизвестные места отмечены."
+            if unread else f"Из посылок об объекте «{target.name}» нет цепочки правил к требуемому предикату."
+            if roots else f"Не нашёл исходного утверждения об объекте «{target.name}»."
+        )
+        if not unread:
+            certificate["counterexample"] = _countermodel(target, facts, implications)
     return "unknown", [], ""

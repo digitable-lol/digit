@@ -65,6 +65,16 @@ def test_real_flang_uses_current_definitions_and_cites_graph_nodes(tmp_path):
     natural = canvas.answer("Все люди смертны. Сократ — человек. Сократ смертен?")
     assert natural["proofGraph"]["support"] == local["proofGraph"]["support"]
     assert natural["options"] == []
+    assert natural["proofGraph"]["support"]["arrows"][0]["inputIndex"] == 0
+    premise_copy = canvas.action("proof-check", {"assertion": "Сократ смертен", "inputs": ["Сократ — человек."]})
+    assert premise_copy["proofGraph"]["verdict"] == "unproven"
+    assert premise_copy["proofGraph"]["counterexample"] == [
+        {"name": "сократ", "true": ["человек"], "false": ["смертный"]},
+    ]
+    uncertain = canvas.action("proof-check", {"assertion": "Сократ смертен", "inputs": ["Сократ — человек?", "Что-нибудь."]})
+    assert uncertain["proofGraph"]["unread"]
+    assert "counterexample" not in uncertain["proofGraph"]
+    assert canvas.answer(question)["verdict"] == "conflict"
     preview = canvas.answer("Разбери текст: Все люди смертны. Сократ — человек.")
     assert preview["status"] == "text-reading"
     assert [item["status"] for item in preview["textReading"]["sentences"]] == ["read", "read"]
