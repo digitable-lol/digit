@@ -910,7 +910,10 @@ $("close-inspector").addEventListener("click", () => {
 
 const panels = { dialogue: "dialogue-panel", text: "text-form", definition: "definition-form", mcp: "mcp-form" };
 function showTab(tab) {
-  if (tab !== "dialogue") window.digitCanvasVoice?.cancel();
+  if (tab !== "dialogue") {
+    window.digitCanvasVoice?.cancel();
+    window.digitLiveVoice?.stop();
+  }
   if (workspace.dataset.overview === "true") setOverview(false);
   for (const [name, id] of Object.entries(panels)) {
     $(name + "-tab").setAttribute("aria-pressed", String(name === tab));
@@ -943,6 +946,11 @@ reportAction($("dialogue-form"), async (fields, status) => {
   feedback(status, "");
   if (turn.catalog_node) await openCatalogEntry(turn.catalog_node, status);
   if (!$("dialogue-panel").hidden) $("message").focus();
+});
+window.digitLiveVoice?.connect(async (text) => {
+  const turn = await api("dialogue", { text, voice: true });
+  if (turn.status !== "confirm-voice") await load();
+  return turn;
 });
 
 reportAction($("text-form"), async (fields, status) => {

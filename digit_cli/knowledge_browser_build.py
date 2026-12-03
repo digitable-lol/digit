@@ -1,7 +1,9 @@
 """Build a static demo from the *public* catalog and Courses corpus only."""
 
+import base64
 import gzip
 import json
+import re
 import shutil
 import sqlite3
 from contextlib import closing
@@ -18,7 +20,69 @@ _DICTIONARY = (
 )
 
 
-def build_browser(home: Path, target: Path, flang: Path, utterance: Path, morphology: Path, flang_license: Path) -> dict:
+def _vosk_without_eval(path: Path) -> str:
+    """Keep the bundled Emscripten worker within a WASM-only script policy."""
+    bundle = path.read_text(encoding="utf-8")
+    match = re.search(r"var WorkerFactory = createBase64WorkerFactory\('([A-Za-z0-9+/=]+)'", bundle)
+    if not match:
+        raise ValueError("Для голосового демо нужен vosk-browser 0.0.8 с одним встроенным WASM-воркером.")
+    worker = base64.b64decode(match[1], validate=True).decode()
+    pattern = r"function createNamedFunction\(name,body\)\{.{1,420}?\}(?=var emval_free_list)"
+    old = re.search(pattern, worker)
+    if not old or "return new Function" not in old[0]:
+        raise ValueError("Не удалось заменить динамический код в WASM-воркере Vosk.")
+    safe = (
+        'function createNamedFunction(name,body){var wrapped=function(){"use strict";'
+        'return body.apply(this,arguments)};Object.defineProperty(wrapped,"name",'
+        '{value:makeLegalFunctionName(name),configurable:true});return wrapped}'
+    )
+    worker = worker[:old.start()] + safe + worker[old.end():]
+    closures = {
+        "craftInvokerFunction": ("heap32VectorToArray", """
+function craftInvokerFunction(humanName,argTypes,classType,cppInvokerFunc,cppTargetFunc){
+    if(argTypes.length<2)throwBindingError("Invalid embind argument types");
+    const method=argTypes[1]!==null&&classType!==null;
+    const types=argTypes.slice(method?1:2);
+    const needsStack=types.some(type=>type.destructorFunction===undefined);
+    return createNamedFunction(humanName,function(...args){
+        if(args.length!==argTypes.length-2)throwBindingError("Wrong number of arguments for "+humanName);
+        const destructors=needsStack?[]:null;
+        const values=method?[this,...args]:args;
+        const wired=types.map((type,i)=>type.toWireType(destructors,values[i]));
+        const result=cppInvokerFunc(cppTargetFunc,...wired);
+        if(destructors)runDestructors(destructors);
+        else types.forEach((type,i)=>{if(type.destructorFunction!==null)type.destructorFunction(wired[i]);});
+        if(argTypes[0].name!=="void")return argTypes[0].fromWireType(result);
+    });
+}"""),
+        "__emval_get_method_caller": ("__emval_incref", """
+function __emval_get_method_caller(argCount,argTypes){
+    const [retType,...types]=__emval_lookupTypes(argCount,argTypes);
+    return __emval_addMethodCaller(function(handle,name,destructors,args){
+        let offset=0;
+        const values=types.map(type=>{
+            const value=type.readValueFromPointer(args+offset);
+            offset+=type.argPackAdvance;
+            return value;
+        });
+        const result=handle[name](...values);
+        types.forEach((type,i)=>{if(type.deleteObject)type.deleteObject(values[i]);});
+        if(!retType.isVoid)return retType.toWireType(destructors,result);
+    });
+}"""),
+    }
+    for name, (next_name, replacement) in closures.items():
+        old = re.search(rf"function {name}\b.{{1,4200}}?(?=function {next_name}\b)", worker, re.DOTALL)
+        if not old or "new_(Function," not in old[0]:
+            raise ValueError(f"Не найден ожидаемый WASM-адаптер Vosk: {name}.")
+        worker = worker[:old.start()] + replacement.strip() + worker[old.end():]
+    return bundle[:match.start(1)] + base64.b64encode(worker.encode()).decode("ascii") + bundle[match.end(1):]
+
+
+def build_browser(
+    home: Path, target: Path, flang: Path, utterance: Path, morphology: Path, flang_license: Path,
+    live_voice: Path | None = None,
+) -> dict:
     catalog = Catalog(home)
     status = corpus_status(home)
     if not status["documents"] or not flang.is_file():
@@ -26,6 +90,9 @@ def build_browser(home: Path, target: Path, flang: Path, utterance: Path, morpho
     morph_files = ["dist/az.js", "LICENSE", *(f"dicts/{name}" for name in _DICTIONARY)]
     if not (utterance.is_file() and flang_license.is_file() and all((morphology / name).is_file() for name in morph_files)):
         raise ValueError("Нужны модуль Russian utterance evidence, лицензия Flang и распакованный Az.js 0.2.3 с MIT LICENSE.")
+    voice_files = ("vosk.js", "vosk-ru.tar.gz", "LICENSE.txt")
+    if live_voice and not all((live_voice / name).is_file() for name in voice_files):
+        raise ValueError("Для голосового демо нужны локальные vosk.js, vosk-ru.tar.gz и LICENSE.txt.")
     if target.exists() and any(target.iterdir()):
         raise ValueError("Выбери пустой каталог сборки.")
     target.mkdir(parents=True, exist_ok=True)
@@ -50,6 +117,20 @@ def build_browser(home: Path, target: Path, flang: Path, utterance: Path, morpho
     ).replace('<script src="./canvas.js" defer></script>',
               '<script src="./morphology/az.js" defer></script>\n'
               '  <script src="./browser-engine.js" defer></script>\n  <script src="./canvas.js" defer></script>')
+    if live_voice:
+        (target / "voice").mkdir()
+        for name in voice_files:
+            if name == "vosk.js":
+                (target / "voice" / name).write_text(_vosk_without_eval(live_voice / name), encoding="utf-8")
+            else:
+                shutil.copyfile(live_voice / name, target / "voice" / name)
+        shutil.copyfile(_WEB / "voice-notice.txt", target / "voice" / "NOTICE.txt")
+        for name in ("live-capture.js", "live-voice.js"):
+            shutil.copyfile(_WEB / name, target / name)
+        markup = markup.replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';").replace(
+            "worker-src 'self';", "worker-src 'self' blob:;",
+        ).replace('<script src="./canvas.js" defer></script>',
+                  '<script src="./live-voice.js" defer></script>\n  <script src="./canvas.js" defer></script>')
     markup = markup.replace('Локальный режим', 'Демо · данные в браузере').replace(
         '<button id="mcp-tab"', '<button id="mcp-tab" hidden').replace(
         'Поздоровайся, передай ссылку или вызови сохранённый навык.',

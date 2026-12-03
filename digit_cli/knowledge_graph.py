@@ -536,6 +536,7 @@ def register_cli(parser):
     site.add_argument("--flang-utterance", required=True, type=Path, help="Скомпилированный russian_utterance_evidence.js")
     site.add_argument("--flang-license", required=True, type=Path, help="LICENSE из исходников Flang")
     site.add_argument("--morphology", required=True, type=Path, help="Распакованный Az.js 0.2.3 с LICENSE")
+    site.add_argument("--live-voice-assets", type=Path, help="Каталог с браузерным Vosk и русской моделью")
     canvas = commands.add_parser("serve", help="Открыть локальное полотно графа и MCP")
     canvas.add_argument("--port", type=int, default=8767)
     canvas.add_argument("--flang-module", type=Path, help="Доверенный argue-page.js из сборки flang")
@@ -565,7 +566,10 @@ def _command(args):
         if command == "build-browser":
             from digit_cli.knowledge_browser_build import build_browser
 
-            result = build_browser(home, args.output, args.flang_module, args.flang_utterance, args.morphology, args.flang_license)
+            result = build_browser(
+                home, args.output, args.flang_module, args.flang_utterance, args.morphology, args.flang_license,
+                args.live_voice_assets,
+            )
             print(json.dumps(result, ensure_ascii=False))
             return 0
         graph = KnowledgeGraph(home / "knowledge-graph.sqlite3")

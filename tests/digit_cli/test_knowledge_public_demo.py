@@ -80,7 +80,7 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(another.locator("#dialogue-history")).to_be_empty()
             assert not writes
             assert all(request.startswith(url) and "PRIVATE-SMOKE-77Z" not in request for request in requests)
-            assert not any("voice" in request.removeprefix(url) for request in requests)
+            assert not any(request.removeprefix(url).startswith(("voice/", "live-capture.js")) for request in requests)
             assert not errors
         finally:
             browser.close()

@@ -1,0 +1,11 @@
+vosk-browser 0.0.8 — Ciaran O'Reilly and contributors, Apache-2.0.
+Source: https://github.com/ccoreilly/vosk-browser
+Vosk / Vosk API — Alpha Cephei and contributors, Apache-2.0.
+Source: https://github.com/alphacep/vosk-api
+vosk-model-small-ru-0.22 — Alpha Cephei, Apache-2.0.
+Original model: https://alphacephei.com/vosk/models
+The model was repackaged from ZIP to tar.gz without changing its files.
+Digit replaces the worker's Emscripten dynamic function wrappers with regular
+closures (see digit_cli/knowledge_browser_build.py). This allows the demo to
+keep a Content Security Policy that never permits JavaScript string evaluation.
+See LICENSE.txt and the dependency notices embedded in the vosk.js distribution.

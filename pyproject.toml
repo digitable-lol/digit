@@ -422,7 +422,7 @@ include = ["agent", "agent.*", "tools", "tools.*", "digit_cli", "digit_cli.*", "
 digit_cli = ["observability/schemas/*.json", "ruleparse/tool_catalog.json", "ruleparse/NOTICE",
              "claimcheck/verify.mjs", "claimcheck/NOTICE", "hf_catalog.toml",
              "knowledge_canvas_assets/*.html", "knowledge_canvas_assets/*.css", "knowledge_canvas_assets/*.js",
-             "knowledge_canvas_assets/*.flang", "knowledge_canvas_assets/morphology-notice.txt"]
+             "knowledge_canvas_assets/*.flang", "knowledge_canvas_assets/*.txt"]
 # gateway/assets/ ships status_phrases.yaml and the Telegram BotFather
 # screenshot. Without this, sealed venvs (uv2nix) silently lose both —
 # status phrases fall back to the tiny hardcoded set and the Telegram

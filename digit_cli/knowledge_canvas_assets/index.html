@@ -51,6 +51,13 @@
           <p id="voice-status" class="feedback" role="status">Нажми и скажи фразу. Запись обрабатывается на этом компьютере.</p>
           <div id="voice-alternatives" class="turn-options" aria-label="Варианты распознавания" hidden></div>
         </section>
+        <section id="live-voice" aria-label="Локальный голосовой разговор" hidden>
+          <div class="turn-options">
+            <button type="button" class="quiet" id="live-microphone" aria-pressed="false">Начать голосовой разговор</button>
+          </div>
+          <p id="live-voice-status" class="feedback" role="status">Микрофон выключен. Голос обрабатывается в браузере.</p>
+          <p id="live-captions" class="muted" aria-label="Живые субтитры"></p>
+        </section>
       </section>
       <form id="text-form" hidden>
         <label for="source">Источник</label>

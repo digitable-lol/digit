@@ -158,8 +158,9 @@
       : opposite ? "Записи подтверждают обратное." : "Из сохранённых посылок это не следует.", sources);
   }
 
-  async function answer(text, d) {
-    const result = await route(text, d);
+  async function answer(text, d, voice) {
+    const result = await route(text, d, voice);
+    if (result.status === "confirm-voice") return result;
     if (!/[а-яё]/iu.test(text) || !window.Az) return result;
     try {
       const { inspectUtterance } = await import("./utterance-evidence.js");
@@ -188,8 +189,11 @@
     }
   }
 
-  async function route(text, d) {
+  async function route(text, d, voice) {
     const q = key(text).replace(/^а /, "");
+    if (voice && /^запомни(?:[ :：]|$)/u.test(q)) {
+      return { status: "confirm-voice", reply: "Чтобы сохранить запись, проверь текст и нажми «Отправить»." };
+    }
     const routes = [
       [/^запомни\s*[:：]\s*([\s\S]+)$/iu, async ([, value]) => {
         const name = value.match(/^(?:(?:меня зовут|мо[её] имя)\s*(?:[-–—:]\s*)?|я\s*(?:[-–—]\s*)?это\s+)([\p{L} -]{2,80})[.!]?$/iu)
@@ -282,7 +286,8 @@
       case "/dialogue": {
         const text = body.text.trim();
         if (!text || text.length > 1200) throw new Error("Пустое или слишком длинное сообщение.");
-        const result = { text, ...await answer(text, d) };
+        const result = { text, ...await answer(text, d, body.voice === true) };
+        if (result.status === "confirm-voice") return result;
         result.id = await store("dialogue", (items) => items.add(result), "readwrite");
         return result;
       }
