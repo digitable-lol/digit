@@ -57,7 +57,7 @@ export async function inspectUtterance(text, catalog, definitions) {
   if (!tokens.length) return null;
   if (tokens.length > 32) return { grammar: "Для языкового разбора раздели текст на короткие предложения", tokens: [] };
   const query = new Set(tokens);
-  const { svidetelstvaRepliki } = await load();
+  const { svidetelstvaRepliki, kontekstnyeOporyRepliki } = await load();
   catalogIndex ||= indexTopics(catalog);
   const local = indexTopics(definitions);
   const features = new Set(), bindings = new Map();
@@ -71,8 +71,16 @@ export async function inspectUtterance(text, catalog, definitions) {
     }
   }
   const result = svidetelstvaRepliki(text, [...features].join("\n"), [...bindings.values()], 2);
+  const context = typeof kontekstnyeOporyRepliki === "function" ? kontekstnyeOporyRepliki(result) : [];
+  const supports = (reading, i) => (context[i] || []).filter((item) => item.чтение === reading)
+    .map(({ дерево, связь }) => ({ tree: Number(дерево), role: связь.роль,
+      head: result.слова.find((item) => item.слово.место === связь.главное)?.слово.слово || "",
+      dependent: result.слова.find((item) => item.слово.место === связь.зависимое)?.слово.слово || "" }));
   return { grammar: result.разбор.variant, detail: result.разбор.fields?.причина || "",
-    tokens: result.слова.map(({ слово, чтения }) => ({ word: слово.слово, negated: Boolean(слово.отрицание),
-      readings: чтения.map(({ чтение, опоры }) => ({ lemma: чтение.лемма, pos: чтение.часть,
-        case: чтение.падеж, targets: опоры.map((o) => ({ node: o.ключ, source: o.источник })) })) })) };
+    tokens: result.слова.map(({ слово, чтения }, i) => ({ word: слово.слово, negated: Boolean(слово.отрицание),
+      readings: чтения.map((reading) => ({
+        lemma: reading.чтение.лемма, pos: reading.чтение.часть, case: reading.чтение.падеж,
+        targets: reading.опоры.map((o) => ({ node: o.ключ, source: o.источник })),
+        supports: supports(reading, i),
+      })) })) };
 }

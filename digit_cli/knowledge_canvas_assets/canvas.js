@@ -738,7 +738,15 @@ function drawDialogue() {
       const parts = element("ul");
       for (const token of turn.grounding.tokens) {
         const readings = [...new Set(token.readings.map((item) => `${item.lemma} [${item.pos}${item.case === "*" ? "" : `, ${item.case}`}]`))];
-        parts.append(element("li", `${token.word} → ${readings.join("; ") || "нет словарного чтения"}`));
+        const row = element("li", `${token.word} → ${readings.join("; ") || "нет словарного чтения"}`);
+        const edges = new Set(token.readings.flatMap((item) => (item.supports || []).map((support) =>
+          `${item.lemma} [${item.case}] ← ${support.head} → ${support.dependent} (${support.role}; дерево ${support.tree})`)));
+        if (edges.size) {
+          const sources = element("ul");
+          for (const edge of edges) sources.append(element("li", edge));
+          row.append(sources);
+        }
+        parts.append(row);
       }
       const status = [turn.grounding.grammar, turn.grounding.detail].filter(Boolean).join(" · ");
       trace.append(element("summary", "Языковой разбор · Flang"), element("p", status), parts);
