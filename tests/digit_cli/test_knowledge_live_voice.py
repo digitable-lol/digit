@@ -50,6 +50,8 @@ def test_vosk_streams_partials_and_new_speech_cancels_the_previous_answer():
                 """)
                 origin = f"http://127.0.0.1:{server.server_port}/"
                 page.goto(origin)
+                page.locator("#tool-menu > summary").click()
+                page.get_by_role("button", name="Голос", exact=True).click()
                 page.get_by_role("button", name="Начать голосовой разговор").click()
                 pw.expect(page.get_by_role("img", name="Квадрат 1", exact=True)).to_be_visible(timeout=55_000)
                 pw.expect(page.locator("#run-switch option:not([disabled])")).to_have_count(2, timeout=15_000)
@@ -79,6 +81,8 @@ def test_vosk_streams_partials_and_new_speech_cancels_the_previous_answer():
                 pw.expect(page.locator("#live-voice-status")).to_contain_text("Слушаю", timeout=3500)
                 page.get_by_role("button", name="Остановить голосовой разговор").click()
                 page.reload()
+                page.locator("#tool-menu > summary").click()
+                page.get_by_role("button", name="Голос", exact=True).click()
                 page.get_by_role("button", name="Начать голосовой разговор").click()
                 pw.expect(page.locator("#live-voice-status")).to_contain_text("Слушаю", timeout=8000)
                 page.get_by_role("button", name="Остановить голосовой разговор").click()

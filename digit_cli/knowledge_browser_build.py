@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import hashlib
 import json
 import re
 import shutil
@@ -97,8 +98,9 @@ def build_browser(
     if target.exists() and any(target.iterdir()):
         raise ValueError("Выбери пустой каталог сборки.")
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("canvas.js", "canvas.css", "browser-engine.js", "corpus-worker.js", "course-provenance.flang",
-                 "utterance-evidence.js", "dialogue-local.js", "workspace-scene.js", "workspace-draw.js", "digitable-logo.png"):
+    assets = ("canvas.js", "canvas.css", "browser-engine.js", "corpus-worker.js", "course-provenance.flang",
+              "utterance-evidence.js", "dialogue-local.js", "workspace-scene.js", "workspace-draw.js", "digitable-logo.png")
+    for name in assets:
         shutil.copyfile(_WEB / name, target / name)
     shutil.copyfile(flang, target / "flang-reader.js")
     shutil.copyfile(utterance, target / "flang-utterance.js")
@@ -138,6 +140,14 @@ def build_browser(
     ).replace('<!-- browser-links -->',
               '<a class="local" href="./morphology/NOTICE.txt">Источники словаря</a>\n'
               '    <a class="local" href="../">О Digit</a>', 1)
+    # Keep one coherent revision after reloading a static page, even behind a cache.
+    revision = hashlib.sha256(markup.encode())
+    versioned = (*assets, "flang-reader.js", "flang-utterance.js", "morphology/az.js", *(("live-voice.js", "live-capture.js") if live_voice else ()))
+    for name in versioned:
+        revision.update((target / name).read_bytes())
+    suffix = revision.hexdigest()[:12]
+    markup = markup.replace('data-mode="browser"', f'data-mode="browser" data-canvas-build="{suffix}"')
+    markup = re.sub(r'(src|href)="(\./[\w/.-]+\.(?:js|css))"', rf'\1="\2?v={suffix}"', markup)
     (target / "index.html").write_text(markup, encoding="utf-8")
     entries = catalog.graph_records()["entries"]
     cards = {}

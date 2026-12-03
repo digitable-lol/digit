@@ -15,6 +15,9 @@
   const origin = "https://courses.digitable.life";
   const nameTerm = "Моё имя";
   const sourceDefault = "Добавлено из диалога";
+  const layoutId = "public-browser-v1";
+  const version = document.body.dataset.canvasBuild || "";
+  const sceneEngine = () => import(`./workspace-scene.js${version ? `?v=${version}` : ""}`);
   const localDialogue = () => import("./dialogue-local.js");
   const unknown = { status: "clarify", reply: "Не нашёл ответ. Попробуй «Найди в курсах …» или «Какие навыки есть?»." };
   const db = new Promise((resolve, reject) => {
@@ -357,7 +360,7 @@
         const [memory, history] = await Promise.all([notes(), store("dialogue", (items) => items.getAll())]);
         return { notes: memory, definitions: memory.filter((note) => note.term).map((note) => ({ ...note, body: note.definition, note_id: note.id })),
           facts: [], skills: [], runs: [], mcp: [], mcp_runs: [], mcp_links: [], flang_ready: true,
-          layout_id: "public-browser-v1", dialogue: history.slice(-50), catalog_groups: d.groups, course_corpus: d.corpus };
+          layout_id: layoutId, dialogue: history.slice(-50), catalog_groups: d.groups, course_corpus: d.corpus };
       }
       case "/catalog": {
         if (params.expand === "all") return { entries: d.entries };
@@ -379,6 +382,10 @@
       case "/dialogue": {
         const text = body.text.trim();
         if (!text || text.length > 1200) throw new Error("Пустое или слишком длинное сообщение.");
+        const { runSceneCommand } = await sceneEngine();
+        const sceneRun = await runSceneCommand(layoutId, text, { board: body.board, point: body.point,
+          inspect: async (value) => (await languageEvidence(value, d)).grounding });
+        if (sceneRun) return sceneRun.result;
         const result = { text, ...await answer(text, d, body.voice === true) };
         if (result.status === "confirm-voice" || result.status === "voice-fragment") return result;
         result.id = await store("dialogue", (items) => items.add(result), "readwrite");

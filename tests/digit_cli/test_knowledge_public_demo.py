@@ -32,12 +32,17 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             page.goto(url)
             p.expect(page.get_by_text("Демо · данные в браузере")).to_be_visible()
             p.expect(page.locator("#digit-version")).to_have_text(f"v{__version__}")
+            revision = page.locator("body").get_attribute("data-canvas-build")
+            assert revision and any(url.endswith(f"/canvas.js?v={revision}") for url in requests)
             assert page.locator(".top .brand-logo").evaluate("img => img.complete && img.naturalWidth > 0")
             p.expect(page.get_by_role("button", name="MCP", exact=True)).to_have_count(0)
             p.expect(page.get_by_role("button", name="Микрофон", exact=True)).to_have_count(0)
 
             def say(text):
-                page.get_by_label("Сообщение", exact=True).fill(text)
+                editor = page.get_by_label("Сообщение", exact=True)
+                if not editor.is_visible():
+                    page.locator("#viewport").press("/")
+                editor.fill(text)
                 page.get_by_role("button", name="Отправить").click()
                 result = page.locator("#run-graph")
                 p.expect(result).to_contain_text(text[:76])
@@ -47,12 +52,7 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             def open_analysis(run):
                 run.locator(".flow-analysis > summary").click()
 
-            # The dock must stay usable before the first execution, with voice enabled.
-            send = page.get_by_role("button", name="Отправить", exact=True)
-            send.click(trial=True)
-            live = page.locator("#live-microphone")
-            if live.is_visible():
-                live.click(trial=True)
+            p.expect(page.locator("#point-composer")).to_be_hidden()
 
             hello = say("Привет, как дела?")
             p.expect(hello).to_contain_text("Я на связи. Что разберём?")
@@ -116,11 +116,32 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             open_analysis(unknown)
             unknown.get_by_text("Языковой разбор · Flang").click()
             p.expect(unknown).to_contain_text("нет словарного чтения")
+            viewport = page.locator("#viewport")
+            box = viewport.bounding_box()
+            tap = {"x": box["width"] * .30, "y": box["height"] * .36}
+            # A drag remains a pan, and never opens a text editor.
+            page.mouse.move(box["x"] + 45, box["y"] + 45)
+            page.mouse.down()
+            page.mouse.move(box["x"] + 96, box["y"] + 66, steps=4)
+            page.mouse.up()
+            p.expect(page.locator("#point-composer")).to_be_hidden()
+            expected = page.evaluate("""({x,y}) => {
+                const matrix = document.querySelector('#scene-graphic').getScreenCTM();
+                const point = new DOMPoint(x,y).matrixTransform(matrix.inverse());
+                return {x:Math.round(point.x),y:Math.round(point.y)};
+            }""", {"x": box["x"] + tap["x"], "y": box["y"] + tap["y"]})
+            viewport.click(position=tap)
+            p.expect(page.get_by_label("Сообщение", exact=True)).to_be_focused()
+            p.expect(page.locator("#placement-point")).to_be_visible()
             circle = say("Нарисуй круг")
+            p.expect(circle).to_contain_text("в выбранной точке")
+            p.expect(page.locator("#point-composer")).to_be_hidden()
             circle_id = page.locator("#run-switch").input_value()
             svg = page.locator("#scene-graphic")
             first = svg.get_by_role("img", name="Круг 1", exact=True)
             p.expect(first.locator("circle")).to_be_visible()
+            assert abs(int(first.get_attribute("data-x")) - expected["x"]) <= 1
+            assert abs(int(first.get_attribute("data-y")) - expected["y"]) <= 1
             assert circle.locator("svg").count() == 0
             assert not circle.locator(".flow-analysis").evaluate("el => el.open")
             x = int(first.get_attribute("data-x"))
@@ -171,37 +192,48 @@ def test_static_demo_analyzes_searches_and_keeps_private_state_in_its_browser():
             p.expect(say("Найди в курсах трасса оборвалась").locator('[data-step="result"]').get_by_role("link")).to_have_attribute(
                 "href", "https://courses.digitable.life/post/ouroboros/00-overview/", timeout=20_000,
             )
-            page.get_by_role("button", name="Текст", exact=True).click()
+            page.locator("#tool-menu > summary").click()
+            page.get_by_role("button", name="Добавить текст", exact=True).click()
             page.get_by_label("Русский текст").fill("Все люди смертны. Сократ — человек.")
             page.get_by_role("button", name="Разобрать и сохранить").click()
             p.expect(page.get_by_text("Заметка сохранена. Разобрано предложений: 2 из 2.")).to_be_visible()
-            page.get_by_role("button", name="Запрос", exact=True).click()
             p.expect(say("Верно ли, что Сократ смертен?")).to_contain_text("Да, из записей следует")
-            page.get_by_role("button", name="Весь граф").click()
+            page.get_by_role("combobox", name="Вид полотна").select_option("knowledge")
             page.get_by_role("button", name="Раскрыть всё").click()
             p.expect(page.locator("#graph-feedback")).to_contain_text("Развёрнуто 1906 записей")
             page.get_by_role("button", name="Свернуть всё").click()
-            page.get_by_role("button", name="К рабочему виду").click()
+            page.get_by_role("combobox", name="Вид полотна").select_option("drawing")
+            page.locator("#tool-menu > summary").click()
             page.locator("#run-switch").select_option(circle_id)
             p.expect(first).to_be_visible()
             p.expect(edge).to_have_count(1)
             for width, height in ((980, 600), (390, 844)):
                 page.set_viewport_size({"width": width, "height": height})
-                compose = send.bounding_box()
                 canvas = page.locator("#viewport").bounding_box()
-                p.expect(page.locator("#digit-version")).to_be_visible()
-                assert compose and canvas and canvas["width"] == width
-                assert canvas["y"] + canvas["height"] <= compose["y"]
+                assert canvas and canvas["width"] == width and canvas["height"] >= .75 * height
+                page.locator("#viewport").press("/")
+                compose = page.locator("#point-composer").bounding_box()
+                assert compose and compose["x"] + compose["width"] <= width
                 assert compose["y"] + compose["height"] <= height
-                graphic = first.locator("circle").bounding_box()
-                assert graphic and graphic["y"] >= canvas["y"]
-                assert graphic["y"] + graphic["height"] <= canvas["y"] + canvas["height"]
-                send.click(trial=True)
+                page.get_by_label("Сообщение", exact=True).press("Escape")
+                p.expect(page.locator("#point-composer")).to_be_hidden()
 
             another = browser.new_page()
             another.goto(url)
             p.expect(another.locator("#scene-graphic [data-object-id]")).to_have_count(0)
             p.expect(another.locator("#run-graph")).to_be_empty()
+            direct = another.evaluate("window.digitBrowser.request('/dialogue', { text: 'Нарисуй C4' })")
+            assert direct["sceneRun"] and direct["view"] == "c4" and "Какой уровень C4" in direct["reply"]
+            phone = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            phone.goto(url, wait_until="domcontentloaded")
+            phone.locator("#viewport").tap(position={"x": 125, "y": 140})
+            touch_editor = phone.get_by_label("Сообщение", exact=True)
+            p.expect(touch_editor).to_be_focused()
+            touch_editor.fill("Нарисуй С4")
+            touch_editor.press("Enter")
+            p.expect(phone.locator('#run-graph [data-step="result"]')).to_contain_text("Какой уровень C4?")
+            p.expect(touch_editor).to_be_focused()
+            phone.close()
             assert not writes
             assert all(request.startswith(url) and "PRIVATE-SMOKE-77Z" not in request for request in requests)
             assert not any(request.removeprefix(url).startswith(("voice/", "live-capture.js")) for request in requests)

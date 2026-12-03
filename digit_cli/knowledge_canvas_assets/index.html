@@ -22,15 +22,10 @@
     <div class="top-meta"><span class="local"><i></i> Локальный режим</span><!-- browser-links --></div>
   </header>
   <main class="workspace">
-    <section class="composer" aria-label="Ввод для Digit">
+      <section class="composer" id="point-composer" aria-label="Ввод на полотне" hidden>
       <div class="composer-meta">
-      <nav class="tabs" aria-label="Режим ввода">
-        <button id="dialogue-tab" type="button" aria-pressed="true" aria-controls="dialogue-panel">Запрос</button>
-        <button id="text-tab" type="button" aria-pressed="false" aria-controls="text-form">Текст</button>
-        <button id="definition-tab" type="button" aria-pressed="false" aria-controls="definition-form">Понятие</button>
-        <button id="mcp-tab" type="button" aria-pressed="false" aria-controls="mcp-form">MCP</button>
-      </nav>
-      <footer class="version" aria-label="Версия Digit">Digit <span id="digit-version">__DIGIT_VERSION__</span></footer>
+        <strong id="composer-caption">Запрос в этой точке</strong>
+        <button id="close-composer" type="button" class="quiet" aria-label="Закрыть ввод">×</button>
       </div>
       <section id="dialogue-panel" aria-label="Запрос">
         <form id="dialogue-form">
@@ -89,22 +84,42 @@
       <header class="canvas-head">
         <h1 id="canvas-title">Холст</h1>
         <div class="canvas-actions">
-          <span id="counts" class="muted" aria-live="polite"></span>
-          <nav id="scene-tabs" class="tabs" aria-label="Виды полотна">
-            <button type="button" data-board="drawing" aria-pressed="true">Рисунок</button>
-            <button type="button" data-board="proof" aria-pressed="false">Доказательство</button>
-            <button type="button" data-board="sequence" aria-pressed="false">Sequence</button>
-            <button type="button" data-board="c4" aria-pressed="false">C4</button>
-          </nav>
-          <select id="run-switch" aria-label="Открыть результат" hidden></select>
-          <button id="expand-all" type="button" aria-pressed="false" hidden>Раскрыть всё</button>
-          <button id="graph-overview" type="button" aria-pressed="false">Весь граф</button>
+          <select id="scene-switch" aria-label="Вид полотна">
+            <option value="drawing">Рисунок</option>
+            <option value="proof">Доказательство</option>
+            <option value="sequence">Sequence</option>
+            <option value="c4">C4</option>
+            <option value="knowledge">Граф знаний</option>
+          </select>
+          <details id="tool-menu" class="tool-menu">
+            <summary aria-label="Ещё инструменты" title="Ещё инструменты">···</summary>
+            <div class="tool-panel">
+              <button id="dialogue-tab" type="button">Новый запрос <kbd>/</kbd></button>
+              <button id="voice-tab" type="button" hidden>Голос</button>
+              <button id="text-tab" type="button">Добавить текст</button>
+              <button id="definition-tab" type="button">Добавить понятие</button>
+              <button id="mcp-tab" type="button">Подключить MCP</button>
+              <select id="run-switch" aria-label="Открыть предыдущий результат" hidden></select>
+              <span id="counts" class="muted"></span>
+              <div id="zoom-controls" class="zoom" aria-label="Масштаб полотна">
+                <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
+                <span id="zoom-level">100%</span>
+                <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
+                <button id="fit" type="button">Вместить</button>
+              </div>
+              <a id="export-scene" class="reply-source" download="digit-scene.svg" hidden>Скачать SVG</a>
+              <footer class="version" aria-label="Версия Digit">Digit <span id="digit-version">__DIGIT_VERSION__</span></footer>
+            </div>
+          </details>
         </div>
       </header>
-      <p id="graph-summary" class="muted" hidden></p>
+      <div id="graph-toolbar" class="graph-toolbar" hidden>
+        <p id="graph-summary" class="muted"></p>
+        <button id="expand-all" type="button" aria-pressed="false">Раскрыть всё</button>
+      </div>
       <p id="graph-feedback" class="feedback" role="status"></p>
       <p id="run-announcement" class="sr-only" role="status"></p>
-      <div id="viewport" aria-label="Полотно">
+      <div id="viewport" role="region" tabindex="0" aria-label="Полотно. Клик или Enter — новый запрос">
         <div id="stage" hidden>
           <svg id="edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
             <g id="edge-lines"></g>
@@ -112,18 +127,12 @@
           <div id="nodes"></div>
         </div>
         <svg id="scene-graphic" role="group" aria-label="Рисунок" xmlns="http://www.w3.org/2000/svg"></svg>
+        <span id="placement-point" aria-hidden="true" hidden></span>
         <div id="scene-empty" class="scene-empty" hidden><strong id="scene-empty-title"></strong><p id="scene-empty-hint"></p></div>
         <div id="empty" hidden>
           <strong>Начни с источника</strong>
           <p>Добавь текст, чтобы увидеть его разбор в графе.</p>
           <button id="add-first" type="button">Добавить текст</button>
-        </div>
-        <div class="zoom" id="zoom-controls" aria-label="Масштаб полотна">
-          <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
-          <span id="zoom-level">100%</span>
-          <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
-          <button id="fit" type="button">Вместить</button>
-          <a id="export-scene" class="reply-source" download="digit-scene.svg" hidden>Скачать SVG</a>
         </div>
       </div>
       <div id="run-graph" role="region" aria-label="Разбор и результат" hidden></div>

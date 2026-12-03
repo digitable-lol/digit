@@ -104,6 +104,8 @@ def test_real_vosk_voice_from_browser_waits_for_confirmation(tmp_path):
             requests = []
             page.on("request", lambda request: requests.append(request.url))
             page.goto(origin)
+            page.locator("#tool-menu > summary").click()
+            page.get_by_role("button", name="Голос", exact=True).click()
             page.get_by_role("button", name="Микрофон").click()
             finish = page.get_by_role("button", name="Закончить запись")
             playwright.expect(finish).to_be_visible(timeout=5000)

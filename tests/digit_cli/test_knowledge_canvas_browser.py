@@ -28,6 +28,7 @@ def test_full_graph_surfaces_courses_and_downloads_a_true_square(tmp_path):
         try:
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.goto(origin)
+            page.locator("#viewport").press("/")
             page.get_by_label("Сообщение", exact=True).fill("Что такое техническое письмо?")
             page.get_by_role("button", name="Отправить").click()
             sourced = page.locator('#run-graph [data-step="result"]')
@@ -35,17 +36,19 @@ def test_full_graph_surfaces_courses_and_downloads_a_true_square(tmp_path):
             playwright.expect(sourced.get_by_role("link", name="Источник: Digitable Courses")).to_have_attribute(
                 "href", "https://courses.digitable.life/post/writing/00-overview/",
             )
+            page.locator("#viewport").press("/")
             page.get_by_label("Сообщение", exact=True).fill("Нарисуй квадрат")
             page.get_by_role("button", name="Отправить").click()
             drawing = page.get_by_role("img", name="Квадрат 1", exact=True)
             playwright.expect(drawing.locator("rect")).to_be_visible()
+            page.locator("#tool-menu > summary").click()
             with page.expect_download() as downloaded:
                 page.get_by_role("link", name="Скачать SVG").click()
             assert downloaded.value.suggested_filename == "digit-drawing.svg"
             rect = ET.parse(downloaded.value.path()).getroot().find(".//{http://www.w3.org/2000/svg}rect")
             assert rect is not None and rect.get("width") == rect.get("height")
 
-            page.get_by_role("button", name="Весь граф").click()
+            page.get_by_role("combobox", name="Вид полотна").select_option("knowledge")
             playwright.expect(page.locator("#graph-summary")).to_contain_text("Курсов и материалов: 33")
             page.get_by_role("button", name="Раскрыть всё").click()
             playwright.expect(page.locator('[data-id="course:/post/git/29/"]')).to_have_count(1)

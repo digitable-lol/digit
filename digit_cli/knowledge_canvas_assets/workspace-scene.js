@@ -36,24 +36,30 @@ function separatePoint(drawing, start, dx, dy) {
   return { x, y };
 }
 
-function newShape(scene, name, direction, anchor, grounding) {
+function newShape(scene, name, direction, anchor, grounding, point = null) {
   const d = scene.drawing, kind = shapeOf(name, grounding);
   if (!kind) return clarify("drawing", "Пока могу нарисовать круг, квадрат или окружность.", `Неизвестный вид фигуры: «${name}».`);
   if (d.objects.length >= 100) return clarify("drawing", "На холсте уже 100 фигур.", "Достигнут лимит фигур текущего холста.");
   const shifts = { справа: [168, 0], слева: [-168, 0], выше: [0, -150], над: [0, -150], ниже: [0, 150], под: [0, 150] };
   const [dx, dy] = shifts[direction] || [168, 0];
-  const base = anchor ? reference(d, anchor, grounding) : { object: d.objects.at(-1) };
+  const tapped = !anchor && Number.isFinite(point?.x) && Number.isFinite(point?.y)
+    && Math.abs(point.x) <= 100000 && Math.abs(point.y) <= 100000;
+  const base = anchor ? reference(d, anchor, grounding) : { object: tapped ? null : d.objects.at(-1) };
   if (base.error) return clarify("drawing", base.error, "Опорная фигура не определена однозначно; холст не изменён.");
-  const position = base.object ? separatePoint(d, { x: base.object.x + dx, y: base.object.y + dy }, dx, dy) : { x: 0, y: 0 };
+  const position = tapped ? { x: Math.round(point.x), y: Math.round(point.y) }
+    : base.object ? separatePoint(d, { x: base.object.x + dx, y: base.object.y + dy }, dx, dy) : { x: 0, y: 0 };
   const ordinal = 1 + d.objects.filter((node) => node.kind === kind).length;
   const object = { id: id(scene), kind, ordinal, label: `${shapes[kind].label} ${ordinal}`, ...position };
   d.objects.push(object);
-  d.focus = base.object ? [base.object.id, object.id] : [object.id];
-  return reply("drawing", base.object ? `Добавил «${object.label}» ${direction || "справа"} от «${base.object.label}».` : `Добавил «${object.label}».`, [
+  const prior = base.object?.id || (tapped && d.focus.at(-1));
+  d.focus = prior ? [prior, object.id] : [object.id];
+  return { ...reply("drawing", base.object ? `Добавил «${object.label}» ${direction || "справа"} от «${base.object.label}».`
+    : tapped ? `Поставил «${object.label}» в выбранной точке.` : `Добавил «${object.label}».`, [
     step("intent", "Создать фигуру", shapes[kind].label),
     ...(base.object ? [step("context", `Опора: ${base.object.label}`, `Выбран объект ${base.object.id}; направление — ${direction || "справа"}.`)] : []),
+    ...(tapped ? [step("context", "Точка на холсте", `Выбранные координаты: ${position.x}, ${position.y}.`)] : []),
     step("result", object.label, `Объект ${object.id}, координаты (${position.x}, ${position.y}).`),
-  ]);
+  ]), placed: tapped };
 }
 
 function connectDrawing(scene, pair, grounding) {
@@ -114,7 +120,7 @@ export function isSceneCommand(text, scene, board) {
       || /^(?:[cс]?[123]|первый уровень|второй уровень|третий уровень|отмени схему)$/u.test(q)));
 }
 
-export function executeScene(scene, text, grounding = null, board = null) {
+export function executeScene(scene, text, grounding = null, board = null, point = null) {
   const q = unlead(key(text));
   if (q === "отмени схему" && scene.draft) {
     const { type } = scene.draft;
@@ -196,7 +202,7 @@ export function executeScene(scene, text, grounding = null, board = null) {
     if (positionFirst) return newShape(scene, positionFirst[3], positionFirst[1], positionFirst[2], grounding);
     const shapeFirst = draw[1].match(/^([а-я]+) (справа|слева|выше|ниже|над|под)(?: от)? (.+)$/u);
     if (shapeFirst) return newShape(scene, shapeFirst[1], shapeFirst[2], shapeFirst[3], grounding);
-    if (shapeOf(draw[1], grounding)) return newShape(scene, draw[1], null, null, grounding);
+    if (shapeOf(draw[1], grounding)) return newShape(scene, draw[1], null, null, grounding, point);
     if (/^(?:справа|слева|выше|ниже|над|под)\s|\s(?:справа|слева|выше|ниже|над|под)\s/u.test(draw[1])) {
       return clarify("drawing", "Укажи вид фигуры и существующую опору: «Нарисуй справа от круга квадрат».", "Пространственная команда разобрана не полностью.");
     }
@@ -249,4 +255,17 @@ export function sceneTurn(scene, result, text, grounding) {
   scene.history = [...scene.history.slice(-29), turn];
   scene.lastRunId = turn.id;
   return turn;
+}
+
+export async function runSceneCommand(namespace, text, { board, point, inspect, current } = {}) {
+  const state = current || (await sceneTransaction(namespace)).scene;
+  if (!isSceneCommand(text, state, board)) return null;
+  const grounding = await inspect?.(text);
+  const next = await sceneTransaction(namespace, (draft) => {
+    const result = executeScene(draft, text, grounding, board, point);
+    if (!result) return null;
+    draft.lastView = result.view;
+    return sceneTurn(draft, result, text, grounding);
+  });
+  return next.result ? next : null;
 }
